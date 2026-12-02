@@ -30,7 +30,8 @@ jobs:
   rehearsal-input:
     name: prepare a disposable-key copy of the actual APK
     needs: release-contract
-    if: github.event_name == 'pull_request'
+    # Android UI acceptance moved off GitHub; retain the contract test above.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
