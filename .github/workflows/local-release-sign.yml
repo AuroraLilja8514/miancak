@@ -1,0 +1,144 @@
+name: MIANCAK local-test signing
+on:
+  push:
+    branches: [master]
+    paths: ['.github/release-requests/local-v0.3.4-code8-*.json']
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Reviewed current master commit for MIANCAK v0.3.4 (code 8)
+        required: true
+        type: string
+      recipient:
+        description: Fresh age public recipient held by the local test computer
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: miancak-local-test-signature
+  cancel-in-progress: false
+
+env:
+  JAVA_TOOL_OPTIONS: ''
+  _JAVA_OPTIONS: ''
+  JDK_JAVA_OPTIONS: ''
+  LOCAL_RELEASE_SOURCE: ${{ inputs.source_sha }}
+  LOCAL_RELEASE_RECIPIENT: ${{ inputs.recipient }}
+
+jobs:
+  build:
+    name: Build reviewed unsigned candidate and test fixtures
+    if: &authorized >-
+      github.repository == 'AuroraLilja8514/miancak' &&
+      github.workflow_ref == 'AuroraLilja8514/miancak/.github/workflows/local-release-sign.yml@refs/heads/master' &&
+      github.ref == 'refs/heads/master' && github.ref_protected && github.run_attempt == 1 &&
+      github.actor_id == '315702774' && github.actor == github.repository_owner &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && github.sha == inputs.source_sha))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          submodules: true
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify current source for the first attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/local-release/candidate.py guard
+      - name: Build and test without a device
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.0.13004108' 'cmake;3.22.1'
+          python3 scripts/prepare_rime.py --timeout-seconds 1800
+          ./gradlew --no-daemon testDebugUnitTest testReleaseUnitTest assembleRelease assembleDebug assembleDebugAndroidTest
+          python3 scripts/check_native_apk.py build/outputs/apk/release/*.apk --release
+          python3 tools/local-release/candidate.py stage
+      - name: Upload exact build inputs; no production signature
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: local-release-input-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/miancak-local-test/input/unsigned.apk
+            ${{ runner.temp }}/miancak-local-test/input/app-debug.apk
+            ${{ runner.temp }}/miancak-local-test/input/app-debug-androidTest.apk
+            ${{ runner.temp }}/miancak-local-test/input/build.json
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: false
+
+  sign:
+    name: Sign and encrypt for local Android acceptance
+    if: *authorized
+    needs: build
+    environment: release-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Validate exact producer, inputs, APK and signer software before secrets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_ID: ${{ needs.build.outputs.artifact_id }}
+          INPUT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          python3 tools/local-release/candidate.py receive
+      - name: Sign with the protected release key, and encrypt before transfer
+        env:
+          MIANCAK_RELEASE_KEYSTORE_B64: ${{ secrets.MIANCAK_RELEASE_KEYSTORE_B64 }}
+          MIANCAK_RELEASE_STORE_PASSWORD: ${{ secrets.MIANCAK_RELEASE_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          python3 tools/local-release/candidate.py seal
+      - name: Upload encrypted candidate only
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: local-release-ciphertext-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/miancak-local-test/candidate.age
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: false
+      - name: Bind this artifact to the exact signer attempt
+        id: evidence
+        env:
+          SEALED_ID: ${{ steps.upload.outputs.artifact-id }}
+          SEALED_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        run: python3 tools/local-release/candidate.py attest
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: miancak-local-release-handoff.zip
+          subject-digest: ${{ steps.evidence.outputs.digest }}
+          predicate-type: https://github.com/AuroraLilja8514/miancak/provenance/local-release-signer/v1
+          predicate-path: ${{ runner.temp }}/miancak-local-test/predicate.json
+          show-summary: false
+      - name: Clear runner-local staging
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/miancak-local-test"

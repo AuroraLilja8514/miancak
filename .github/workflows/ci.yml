@@ -13,6 +13,10 @@ on:
       - .github/release-requests/v0.3.4-preview.1.json
   workflow_dispatch:
     inputs:
+      legacy_hosted_devices:
+        description: Opt in to historical hosted device jobs (off for local-test releases)
+        type: boolean
+        default: false
       owner_approval_probe:
         description: Dummy owner approval probe on the review branch only
         type: string
@@ -47,7 +51,11 @@ jobs:
   # Independent host diagnostic. Its separate guest cannot gate app tests on
   # other hosts; real app upgrade/learning jobs still require actual reboots.
   emulator-reboot-check:
-    if: &ordinary_ci ${{ !(github.repository == 'AuroraLilja8514/miancak' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/review/protected-preview-ciphertext') || (github.event_name == 'pull_request' && contains(fromJSON('["review/trace-protected-preview-android","review/bootstrap-protected-release-request","review/protected-preview-merge-entry","review/protected-preview-readiness","review/protected-preview-readiness-v2","review/protected-preview-readiness-v3","review/activate-protected-preview-request","release-request/dummy-protected-merge","release-request/v0.3.4-preview.1","release-request/dummy-preview-readiness","release-request/dummy-preview-readiness-v2","release-request/dummy-preview-readiness-v3"]'), github.head_ref)))) }}
+    if: &legacy_device_ci >-
+      ${{ github.event_name == 'workflow_dispatch' &&
+      github.repository == 'AuroraLilja8514/miancak' &&
+      github.ref == 'refs/heads/master' && github.actor_id == '315702774' &&
+      inputs.legacy_hosted_devices == true }}
     name: emulator-reboot (23)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -168,6 +176,7 @@ jobs:
           python3 gen_layouts.py
           python3 scripts/gen_phonetic_pages.py
           python3 scripts/test_phonetic_pages.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/local-release
           python3 scripts/check_word_table_fixtures.py
           python3 scripts/audit_fn_baseline.py
           python3 scripts/test_fn_baseline.py
@@ -222,7 +231,7 @@ jobs:
           cache-disabled: ${{ env.MIANCAK_REVIEW_CI == 'true' }}
 
       - name: Cache locked native sources
-        if: *ordinary_ci
+        if: &ordinary_ci ${{ !(github.repository == 'AuroraLilja8514/miancak' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/review/protected-preview-ciphertext') || (github.event_name == 'pull_request' && contains(fromJSON('["review/trace-protected-preview-android","review/bootstrap-protected-release-request","review/protected-preview-merge-entry","review/protected-preview-readiness","review/protected-preview-readiness-v2","review/protected-preview-readiness-v3","review/activate-protected-preview-request","release-request/dummy-protected-merge","release-request/v0.3.4-preview.1","release-request/dummy-preview-readiness","release-request/dummy-preview-readiness-v2","release-request/dummy-preview-readiness-v3"]'), github.head_ref)))) }}
         uses: actions/cache@v4
         with:
           path: .native
@@ -393,7 +402,7 @@ jobs:
           retention-days: 7
 
   interaction-tests:
-    if: *ordinary_ci
+    if: *legacy_device_ci
     name: interaction-tests (${{ matrix.api }})
     strategy:
       fail-fast: false
@@ -441,7 +450,7 @@ jobs:
           retention-days: 7
 
   word-pack-quality:
-    if: *ordinary_ci
+    if: *legacy_device_ci
     name: word-pack-quality (${{ matrix.api }})
     strategy:
       fail-fast: false
@@ -489,7 +498,7 @@ jobs:
           retention-days: 7
 
   first-install:
-    if: *ordinary_ci
+    if: *legacy_device_ci
     name: first-install (${{ matrix.api }}, ${{ matrix.entry }})
     strategy:
       fail-fast: false
@@ -538,7 +547,7 @@ jobs:
           retention-days: 7
 
   word-table-tests:
-    if: *ordinary_ci
+    if: *legacy_device_ci
     name: word-table-tests (${{ matrix.api }})
     needs: [build-debug]
     runs-on: ubuntu-24.04
@@ -631,7 +640,7 @@ jobs:
           retention-days: 7
 
   upgrade-tests:
-    if: *ordinary_ci
+    if: *legacy_device_ci
     name: upgrade-tests (${{ matrix.api }})
     needs: [build-debug, build-upgrade-baseline]
     runs-on: ubuntu-24.04
