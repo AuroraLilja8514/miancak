@@ -1,0 +1,69 @@
+name: Publish a specific MIANCAK debug preview
+
+# One reviewed use. No signing secret, hosted emulator, or stable release access.
+on:
+  push:
+    branches: [master]
+    paths: [.github/workflows/debug-preview-code8.yml]
+
+permissions: {}
+
+concurrency:
+  group: miancak-preview-code8-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'AuroraLilja8514/miancak' &&
+      github.ref == 'refs/heads/master' &&
+      github.actor_id == '315702774' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: AuroraLilja8514/miancak
+      SOURCE: 53d2eb3ac86546d63617e24c12284608576f07db
+      RUN: '46867933695'
+      ARTIFACT: '15598135698'
+      ARCHIVE_SHA: 70d72b2013c77db662c0e48e2cb1e736e1473ff2e9e1436dfdc0045a7d9f3bc5
+      APK_SHA: b71c6094fada2a5fad5bc5e40c7f7a632f4cf8d2401bc45915bccb039cc01057
+      TAG: v0.3.4-debug-preview.2
+      APK: MIANCAK-v0.3.4-Wanxiang-debug-preview.apk
+    steps:
+      - name: Verify exact CI artifact and publish debug-only prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = push
+          jq -e --arg s "$SOURCE" --arg h "$GITHUB_SHA" '.before == $s and .after == $h and .forced == false and .deleted == false' "$GITHUB_EVENT_PATH"
+          gh api "repos/$GH_REPO/git/commits/$GITHUB_SHA" | jq -e --arg s "$SOURCE" '.parents | length == 1 and .[0].sha == $s'
+          gh api "repos/$GH_REPO/actions/runs/$RUN" | jq -e --arg s "$SOURCE" '.head_sha == $s and .head_branch == "master" and .event == "push" and .conclusion == "success" and .run_attempt == 2'
+          gh api "repos/$GH_REPO/actions/runs/$RUN/artifacts" | jq -e --arg id "$ARTIFACT" --arg n "miancak-debug-$SOURCE" --arg h "sha256:$ARCHIVE_SHA" 'any(.artifacts[]; (.id | tostring) == $id and .name == $n and .digest == $h and .expired == false)'
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v0.3.2
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          cd "$work"
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT/zip" > artifact.zip
+          printf '%s  artifact.zip\n' "$ARCHIVE_SHA" | sha256sum -c
+          unzip -p artifact.zip debug/MIANCAK-debug.apk > "$APK"
+          test "$(stat -c %s "$APK")" = 42812063
+          printf '%s  %s\n' "$APK_SHA" "$APK" | tee SHA256SUMS.txt | sha256sum -c
+          cat > notes.md <<'EOF'
+          仅供测试万象中文输入，不是正式版。此 APK 与先前提供的调试预览文件完全相同，使用调试签名，应用名为 **MIANCAK (Debug)**，可与正式版并存，不能覆盖更新正式版。支持 Android 13 及以上。
+
+          打开 **万象中文输入 → 下载并安装**，将下载万象基础版和离线语法模型（约 417 MB）。Android 15 的一键联网安装尚未通过完整验收。此预发布不设为最新正式版。
+          EOF
+          release_id="$(gh api --method POST "repos/$GH_REPO/releases" -f tag_name="$TAG" -f target_commitish="$SOURCE" -f name='MIANCAK v0.3.4 万象调试预览' -F draft=true -F prerelease=true -f make_latest=false -F body=@notes.md --jq .id)"
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          gh release upload "$TAG" "$APK" SHA256SUMS.txt --repo "$GH_REPO"
+          gh api "repos/$GH_REPO/releases/$release_id" | jq -e --arg t "$TAG" --arg s "$SOURCE" --arg n "$APK" --arg h "sha256:$APK_SHA" '
+            .tag_name == $t and .target_commitish == $s and .draft and .prerelease and
+            (.assets | length == 2) and any(.assets[]; .name == $n and .state == "uploaded" and .size == 42812063 and .digest == $h) and
+            any(.assets[]; .name == "SHA256SUMS.txt" and .state == "uploaded")'
+          gh api --method PATCH "repos/$GH_REPO/releases/$release_id" -F draft=false -F prerelease=true -f make_latest=false | jq -e --arg t "$TAG" '.tag_name == $t and .prerelease == true and .draft == false'
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v0.3.2
