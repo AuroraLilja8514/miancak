@@ -138,3 +138,8 @@ class LocalSigningTest(unittest.TestCase):
             self.assertFalse((stage / "candidate.zip").exists())
             self.assertFalse((stage / "signed").exists())
             self.assertFalse((stage / "candidate.age").exists())
+
+
+if __name__ == "__main__":
+    c.guard_script(__file__)
+    unittest.main()
