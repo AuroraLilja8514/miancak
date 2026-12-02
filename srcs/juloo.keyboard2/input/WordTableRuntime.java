@@ -9,6 +9,7 @@ import java.util.ArrayDeque;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
 
 /** One native worker across IME service recreation and vocabulary settings. */
 public final class WordTableRuntime
@@ -34,7 +35,9 @@ public final class WordTableRuntime
   {
     long started = android.os.SystemClock.elapsedRealtime();
     android.util.Log.i("MIANCAK-Rime", "Preparing offline input");
-    WordTableStore store = new WordTableStore(context);
+    WordTableStore store;
+    try { store = new WordTableStore(context); }
+    catch (java.io.IOException unavailable) { throw new OfflineDataException(unavailable); }
     for (int attempt = 0; ; attempt++)
     {
       try
@@ -54,23 +57,35 @@ public final class WordTableRuntime
   public static void refresh(Context context) { if (!busy) run(context, false, store -> {}); }
   public static void run(Context context, boolean changesEngine, Operation operation)
   {
+    Context app = context.getApplicationContext();
+    runTask(app, changesEngine, () -> true, () -> operation.run(new WordTableStore(app)), failure -> {});
+  }
+
+  static void activateResources(Context app, BooleanSupplier claim, InputController.Maintenance install,
+                                InputController.MaintenanceListener completed)
+  { runTask(app, true, claim, install, completed); }
+
+  private static void runTask(Context app, boolean changesEngine, BooleanSupplier claim, InputController.Maintenance operation,
+                              InputController.MaintenanceListener completed)
+  {
     if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("Settings API belongs to UI");
     // Returning from DocumentsUI starts the activity (and its refresh) before
     // onActivityResult. Never discard that explicit import behind a refresh.
-    if (busy) { queued.add(() -> run(context.getApplicationContext(), changesEngine, operation)); return; }
-    Context app = context.getApplicationContext(); busy = true; updating = changesEngine; error = ""; publish();
+    if (busy) { queued.add(() -> runTask(app, changesEngine, claim, operation, completed)); return; }
+    if (!claim.getAsBoolean()) return;
+    busy = true; updating = changesEngine; error = ""; publish();
     InputController current = controller.get();
     if (changesEngine && current != null)
-      current.reconfigure(() -> operation.run(new WordTableStore(app)), failure -> finish(app, failure));
+      current.reconfigure(operation, failure -> finish(app, failure, completed));
     else WORKER.execute(() -> {
       String failure = "";
-      try { operation.run(new WordTableStore(app)); }
+      try { operation.run(); }
       catch (Exception | LinkageError invalid) { failure = detail(invalid); }
       final String result = failure;
-      UI.post(() -> finish(app, result));
+      UI.post(() -> finish(app, result, completed));
     });
   }
-  private static void finish(Context context, String failure)
+  private static void finish(Context context, String failure, InputController.MaintenanceListener completed)
   {
     WORKER.execute(() -> {
       WordTableStore.View next = view; String issue = failure;
@@ -80,7 +95,9 @@ public final class WordTableRuntime
       UI.post(() -> {
         view = result; error = message; busy = false; updating = false;
         InputController current = controller.get(); if (current != null) current.releaseExternalUpdate();
-        if (queued.isEmpty()) publish(); else queued.remove().run();
+        while (!busy && !queued.isEmpty()) queued.remove().run();
+        if (!busy) publish();
+        completed.completed(failure);
       });
     });
   }

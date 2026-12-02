@@ -2,7 +2,9 @@ package juloo.keyboard2.input;
 
 import android.content.Context;
 import android.content.res.Configuration;
+import android.os.SystemClock;
 import android.view.ContextThemeWrapper;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -20,10 +22,14 @@ import static org.junit.Assert.*;
 public class CandidatePresentationTest
 {
   private Context themed(float fontScale)
+  { return themed(fontScale, Configuration.ORIENTATION_UNDEFINED); }
+
+  private Context themed(float fontScale, int orientation)
   {
     Context base = InstrumentationRegistry.getInstrumentation().getTargetContext();
     Configuration config = new Configuration(base.getResources().getConfiguration());
     config.fontScale = fontScale;
+    if (orientation != Configuration.ORIENTATION_UNDEFINED) config.orientation = orientation;
     return new ContextThemeWrapper(base.createConfigurationContext(config), R.style.Light);
   }
 
@@ -46,6 +52,33 @@ public class CandidatePresentationTest
     int h = View.MeasureSpec.makeMeasureSpec(dp(view.getContext(), 900), View.MeasureSpec.AT_MOST);
     view.measure(w, h); view.layout(0, 0, view.getMeasuredWidth(), view.getMeasuredHeight());
     view.measure(w, h); view.layout(0, 0, view.getMeasuredWidth(), view.getMeasuredHeight());
+  }
+
+  @Test public void deploymentFeedbackRemainsAccessibleAcrossLocalePageAndCompositionChanges()
+  {
+    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+      Context base = InstrumentationRegistry.getInstrumentation().getTargetContext();
+      for (String locale : new String[] {"en", "zh-CN", "de"})
+        for (float scale : new float[] {1f, 1.8f})
+        {
+          Configuration config = new Configuration(base.getResources().getConfiguration()); config.setLocale(java.util.Locale.forLanguageTag(locale)); config.fontScale = scale;
+          Context context = new ContextThemeWrapper(base.createConfigurationContext(config), R.style.Light);
+          RimeCandidatesView view = new RimeCandidatesView(context, null); TextView status = view.findViewById(R.id.miancak_preedit);
+          view.show(new InputSnapshot(1, 1, InputRouter.Mode.CHINESE, true, EngineResult.EMPTY, "", true));
+          assertEquals(context.getString(R.string.miancak_initializing), status.getText().toString());
+          assertEquals(status.getText(), status.getContentDescription());
+          view.show(new InputSnapshot(1, 2, InputRouter.Mode.CHINESE, true, EngineResult.EMPTY, "", false, true));
+          view.setPageLabel("synthetic page"); layout(view, dp(context, 240));
+          assertEquals(context.getString(R.string.miancak_retained_data), status.getText().toString());
+          assertEquals(status.getText(), status.getContentDescription());
+          view.show(new InputSnapshot(1, 3, InputRouter.Mode.CHINESE, true,
+              new EngineResult(true, "", "ni", new String[] {"你"}, 0, true, false), "", false, true));
+          assertEquals("ni", status.getText().toString());
+          view.show(new InputSnapshot(1, 4, InputRouter.Mode.ENGLISH, true, EngineResult.EMPTY, OfflineDataException.MESSAGE));
+          assertEquals(context.getString(R.string.miancak_data_unavailable), status.getText().toString());
+          assertEquals(status.getText(), status.getContentDescription());
+        }
+    });
   }
 
   @Test public void actualTextWidthsFitNarrowWideAndLargeFontRows()
@@ -71,6 +104,42 @@ public class CandidatePresentationTest
               assertEquals(0,cell.getLayout().getEllipsisCount(0));
             previousRight = cell.getRight();
           }
+        }
+    });
+  }
+
+  @Test public void compactAndExpandedGlyphsScaleWithTheSystemAndKeepTheirInset()
+  {
+    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+      for (int orientation : new int[] {Configuration.ORIENTATION_PORTRAIT, Configuration.ORIENTATION_LANDSCAPE})
+        for (float fontScale : new float[] {1f, 1.8f})
+        {
+          Context c = themed(fontScale, orientation);
+          String longCandidate = "长候选文字用来核对横屏和竖屏的开头间距与实际可用宽度";
+          RimeCandidatesView view = strip(c, new String[] {longCandidate, "候选"});
+          FrameLayout surface = new FrameLayout(c);
+          View keyboard = new View(c);
+          surface.addView(keyboard, new FrameLayout.LayoutParams(-1, dp(c, 200)));
+          view.attachSurface(surface, keyboard);
+          layout(view, dp(c, 240));
+          View compact = view.findViewById(R.id.miancak_candidate_scroll);
+          ViewGroup row = view.findViewById(R.id.miancak_compact_candidates);
+          TextView first = (TextView)row.getChildAt(0);
+          float scaled = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
+              18, c.getResources().getDisplayMetrics());
+          assertEquals(dp(c, 8), compact.getLeft());
+          assertEquals(dp(c, 240) - dp(c, 40) - dp(c, 8), compact.getWidth());
+          assertEquals(scaled, first.getTextSize(), .01f);
+          assertTrue(first.getHeight() >= dp(c, orientation == Configuration.ORIENTATION_LANDSCAPE ? 36 : 44));
+          view.findViewById(R.id.miancak_expand_candidates).performClick();
+          layout(surface, dp(c, 240));
+          ViewGroup scroll = surface.findViewById(R.id.miancak_expanded_candidates);
+          ViewGroup flow = (ViewGroup)scroll.getChildAt(0);
+          TextView expanded = (TextView)flow.getChildAt(0);
+          assertEquals(dp(c, 8), flow.getLeft());
+          assertEquals(scroll.getWidth() - dp(c, 8), flow.getWidth());
+          assertEquals(scaled, expanded.getTextSize(), .01f);
+          assertTrue(expanded.getHeight() >= first.getHeight());
         }
     });
   }
@@ -107,6 +176,61 @@ public class CandidatePresentationTest
       view.collapse();
       assertEquals(View.VISIBLE, base.getVisibility());
     });
+  }
+
+  @Test public void verifiedAppendKeepsBothTouchTargetsAndTheExpandedScrollPosition()
+  {
+    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+      Context context = themed(1f);
+      String[] first = new String[30], more = new String[50];
+      java.util.Arrays.fill(first, "候选"); java.util.Arrays.fill(more, "候选");
+      RimeCandidatesView view = strip(context, first);
+      FrameLayout surface = new FrameLayout(context);
+      View keyboard = new View(context);
+      surface.addView(keyboard, new FrameLayout.LayoutParams(-1, dp(context, 200)));
+      view.attachSurface(surface, keyboard);
+      layout(view, dp(context, 240));
+      view.findViewById(R.id.miancak_expand_candidates).performClick();
+      layout(surface, dp(context, 240));
+      android.widget.ScrollView scroll = surface.findViewById(R.id.miancak_expanded_candidates);
+      ViewGroup flow = (ViewGroup)scroll.getChildAt(0);
+      ViewGroup row = view.findViewById(R.id.miancak_compact_candidates);
+      int originalCount = flow.getChildCount();
+      View compact = row.getChildAt(0), expanded = flow.getChildAt(originalCount - 1);
+      scroll.scrollTo(0, flow.getHeight());
+      int scrollY = scroll.getScrollY();
+      assertTrue(scrollY > 0);
+      java.util.List<Integer> touch = new java.util.ArrayList<>();
+      compact.setOnTouchListener((cell, event) -> { touch.add(event.getActionMasked()); return true; });
+      long down = SystemClock.uptimeMillis();
+      dispatchCandidateTouch(row, compact, down, MotionEvent.ACTION_DOWN);
+      view.show(new InputSnapshot(1, 2, InputRouter.Mode.CHINESE, true,
+          new EngineResult(true, "", "shi", more, 0, true, false, true), ""));
+      layout(view, dp(context, 240)); layout(surface, dp(context, 240));
+      assertSame("Native append must keep the compact touch target", compact, row.getChildAt(0));
+      assertSame("Native append must keep the scrolled touch target", expanded, flow.getChildAt(originalCount - 1));
+      assertEquals(scrollY, scroll.getScrollY());
+      assertEquals(originalCount + 20, flow.getChildCount());
+      dispatchCandidateTouch(row, compact, down, MotionEvent.ACTION_UP);
+      assertEquals(java.util.Arrays.asList(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), touch);
+
+      touch.clear();
+      dispatchCandidateTouch(row, compact, SystemClock.uptimeMillis(), MotionEvent.ACTION_DOWN);
+      view.show(new InputSnapshot(1, 3, InputRouter.Mode.CHINESE, true,
+          new EngineResult(true, "", "shi", more, 0, true, false), ""));
+      assertNull("Equal display text does not prove the compact mapping", compact.getParent());
+      assertNull("Equal display text does not prove the expanded mapping", expanded.getParent());
+      assertEquals(0, scroll.getScrollY());
+      assertEquals(java.util.Arrays.asList(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), touch);
+    });
+  }
+
+  private void dispatchCandidateTouch(ViewGroup row, View cell, long down, int action)
+  {
+    MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+        cell.getLeft() + cell.getWidth() / 2f, cell.getTop() + cell.getHeight() / 2f, 0);
+    try { assertTrue(row.dispatchTouchEvent(event)); }
+    finally { event.recycle(); }
   }
   @Test public void denseStripAndExpandedGridKeepRankAndFillEveryRow()
   {

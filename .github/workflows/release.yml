@@ -98,25 +98,60 @@ jobs:
               return seconds, remaining
 
 
-          def identity(pid):
-              """Linux start time prevents signaling an unrelated process after PID reuse."""
+          def process_stat(pid):
               try:
-                  fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-                  return fields[19], fields[0]
+                  return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
               except (OSError, IndexError):
                   return None
 
 
-          def remember_tree(pid, owned):
-              value = identity(pid)
-              if value is not None:
-                  owned[pid] = value[0]
+          def identity(pid):
+              """Linux start time prevents signaling an unrelated process after PID reuse."""
+              fields = process_stat(pid)
+              return (fields[19], fields[0]) if fields and len(fields) > 19 else None
+
+
+          def parent_snapshot():
+              """Some procfs implementations omit task/*/children but expose stat PPids."""
+              parents = {}
               try:
-                  children = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+                  entries = list(Path("/proc").iterdir())
               except OSError:
-                  return
-              for child in children:
-                  remember_tree(int(child), owned)
+                  return parents
+              for entry in entries:
+                  if not entry.name.isdecimal():
+                      continue
+                  fields = process_stat(entry.name)
+                  if fields and len(fields) > 19:
+                      try:
+                          parents.setdefault(int(fields[1]), []).append((int(entry.name), fields[19]))
+                      except ValueError:
+                          continue
+              return parents
+
+
+          def remember_tree(pid, owned):
+              pending = [(pid, None)]
+              visited = set()
+              parents = None
+              while pending:
+                  current, expected_start = pending.pop()
+                  if current in visited:
+                      continue
+                  visited.add(current)
+                  value = identity(current)
+                  if value is None or (expected_start is not None and value[0] != expected_start) or (
+                          current in owned and owned[current] != value[0]):
+                      continue
+                  owned[current] = value[0]
+                  try:
+                      children = [(int(child), None) for child in
+                                  Path(f"/proc/{current}/task/{current}/children").read_text().split()]
+                  except OSError:
+                      if parents is None:
+                          parents = parent_snapshot()
+                      children = parents.get(current, [])
+                  pending.extend(children)
 
 
           def signal_tree(child, owned, sig):
@@ -126,7 +161,8 @@ jobs:
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
                   return
               remember_tree(child.pid, owned)
-              groups = {child.pid}
+              leader = identity(child.pid)
+              groups = set() if leader is not None and child.pid in owned and leader[0] != owned[child.pid] else {child.pid}
               for pid, started in list(owned.items()):
                   current = identity(pid)
                   if current is None or current[0] != started or current[1] == "Z":
@@ -273,14 +309,16 @@ jobs:
           CERTIFICATE = "3883a84d506b029db9d7cb6ddb7953c96ad3aa81a38e3e19290b3d50c4f9a26b"
           BUILD_TOOLS = "35.0.0"
           ABIS = ["arm64-v8a", "armeabi-v7a", "x86_64"]
+          MIN_SDK = 33
+          # Explicit signature audit range, not the installation floor. A modern-only
+          # apksigner range can skip v1/v2 after verifying v3; require all three schemes.
+          SIGNATURE_AUDIT_MIN_SDK = 21
           LIMIT = 512 * 1024 * 1024
           GATES = {
               "generated", "unit", "build-debug", "build-release", "build-upgrade-baseline",
-              "emulator-reboot (23)", "interaction-tests (23)", "interaction-tests (35)",
-              "first-install (23, settings-first)", "first-install (23, ime-first)",
-              "first-install (35, settings-first)", "first-install (35, ime-first)",
-              "upgrade-tests (23)", "upgrade-tests (35)", "word-table-tests (23)",
-              "word-table-tests (35)", "word-pack-quality (23)", "word-pack-quality (35)",
+              "emulator-reboot (35)", "interaction-tests (35)",
+              "first-install (35, settings-first)", "first-install (35, ime-first)", "first-install (35, settings-first-download)",
+              "upgrade-tests (35)", "word-table-tests (35)", "word-pack-quality (35)",
           }
 
           class ReleaseError(Exception):
@@ -468,22 +506,35 @@ jobs:
                       "debuggable": "application-debuggable" in badging,
                       "abis": sorted(re.findall(r"'([^']+)'", native[1])) if native else []}
 
-          def validate_apk(info):
+          def validate_apk(info, *, previous=False):
+              # Released inputs keep their real manifests. Accept the old 21 floor and
+              # subsequent supported releases; never require rebuilding the old APK.
+              floor = (SIGNATURE_AUDIT_MIN_SDK <= info["min_sdk"] <= MIN_SDK
+                       if previous else info["min_sdk"] == MIN_SDK)
               require(info["application_id"] == PACKAGE and not info["debuggable"]
-                      and info["min_sdk"] == 21 and info["abis"] == ABIS
+                      and floor and info["abis"] == ABIS
                       and re.fullmatch(r"\d+\.\d+\.\d+", info["version"])
                       and 0 < info["version_code"] <= 2100000000, "APK_IDENTITY")
 
-          def verify_signed(path, expected=CERTIFICATE):
+          def verify_signed(path, expected=CERTIFICATE, *, previous=False):
+              info = inspect_apk(path)
+              validate_apk(info, previous=previous)
               root, _ = sdk_tools()
-              result = command([root / "apksigner", "verify", "--verbose", "--print-certs",
-                                "--min-sdk-version", "21", path], env=java_environment())
-              text = result.stdout.decode("utf-8")
-              certificates = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)", text)
-              require(len(certificates) == 1 and certificates[0].lower() == expected, "SIGNED_CERTIFICATE")
+              def verify(floor):
+                  result = command([root / "apksigner", "verify", "--verbose", "--print-certs",
+                                    "--min-sdk-version", str(floor), path], env=java_environment())
+                  text = result.stdout.decode("utf-8")
+                  certificates = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)", text)
+                  require(len(certificates) == 1 and certificates[0].lower() == expected, "SIGNED_CERTIFICATE")
+                  return text
+              text = verify(SIGNATURE_AUDIT_MIN_SDK)
               require(all(re.search(r"Verified using v" + scheme + r" scheme .*: true", text)
                           for scheme in ("1", "2", "3")), "SIGNATURE_SCHEMES")
-              return {"v1": True, "v2": True, "v3": True, "certificate_sha256": expected}
+              if info["min_sdk"] != SIGNATURE_AUDIT_MIN_SDK:
+                  verify(info["min_sdk"])
+              return {"v1": True, "v2": True, "v3": True, "certificate_sha256": expected,
+                      "signature_audit_min_sdk": SIGNATURE_AUDIT_MIN_SDK,
+                      "signature_supported_min_sdk": info["min_sdk"]}
 
           def validate_run(value, current_sha, jobs):
               require(value.get("status") == "completed" and value.get("conclusion") == "success"
@@ -493,7 +544,9 @@ jobs:
                       and value.get("head_sha") == current_sha
                       and re.fullmatch(r"[0-9a-f]{40}", current_sha), "CI_SOURCE")
               by_name = {job["name"]: job for job in sorted(jobs, key=lambda value:value.get("id",0))}
-              require(GATES <= by_name.keys()
+              # Every job in this exact run must have a reviewed gate. Otherwise a new
+              # matrix entry could be silently ignored by a stale release helper.
+              require(GATES == by_name.keys()
                       and all(by_name[name].get("conclusion") == "success" for name in GATES), "CI_GATES")
 
           def trusted_run(run_id):
@@ -515,6 +568,8 @@ jobs:
               paths = ["AndroidManifest.xml", ".gitmodules", "build.gradle.kts", "settings.gradle.kts", "gradle.properties",
                        "proguard-rules.pro", "gradle", "gradlew", "srcs", "res", "assets", "native", "vendor",
                        "gen_layouts.py", "gen_method_xml.py", "gen_emoji.py", "scripts/prepare_rime.py",
+                       "scripts/prepare_word_pack.py", "scripts/prepare_wanxiang.py", "scripts/prepare_rime_delivery.py",
+                       "scripts/apk_asset_inventory.py",
                        "scripts/gen_phonetic_pages.py"]
               tree = command(["git", "ls-tree", "-r", "-z", "HEAD", "--", *paths]).stdout
               require(tree, "APPLICATION_INPUTS_EMPTY")
@@ -602,9 +657,10 @@ jobs:
                               and record["version_code"] < info["version_code"], "PREVIOUS_RELEASE_IDENTITY")
                       release_asset(previous, "miancak-" + record["version"] + ".apk", output / "previous.apk")
                       require(file_sha(output / "previous.apk") == record["apk_sha256"], "PREVIOUS_APK_DIGEST")
-                      verify_signed(output / "previous.apk")
+                      verify_signed(output / "previous.apk", previous=True)
                       old = inspect_apk(output / "previous.apk")
-                      require(old["version_code"] == record["version_code"] and old["application_id"] == PACKAGE,
+                      require(old["version_code"] == record["version_code"] and old["application_id"] == PACKAGE
+                              and old["version"] == record["version"],
                               "PREVIOUS_APK_IDENTITY")
                       manifest["previous_release"] = {"tag": previous["tag_name"], "version": old["version"],
                                                       "version_code": old["version_code"],
@@ -819,25 +875,60 @@ jobs:
               return seconds, remaining
 
 
-          def identity(pid):
-              """Linux start time prevents signaling an unrelated process after PID reuse."""
+          def process_stat(pid):
               try:
-                  fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-                  return fields[19], fields[0]
+                  return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
               except (OSError, IndexError):
                   return None
 
 
-          def remember_tree(pid, owned):
-              value = identity(pid)
-              if value is not None:
-                  owned[pid] = value[0]
+          def identity(pid):
+              """Linux start time prevents signaling an unrelated process after PID reuse."""
+              fields = process_stat(pid)
+              return (fields[19], fields[0]) if fields and len(fields) > 19 else None
+
+
+          def parent_snapshot():
+              """Some procfs implementations omit task/*/children but expose stat PPids."""
+              parents = {}
               try:
-                  children = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+                  entries = list(Path("/proc").iterdir())
               except OSError:
-                  return
-              for child in children:
-                  remember_tree(int(child), owned)
+                  return parents
+              for entry in entries:
+                  if not entry.name.isdecimal():
+                      continue
+                  fields = process_stat(entry.name)
+                  if fields and len(fields) > 19:
+                      try:
+                          parents.setdefault(int(fields[1]), []).append((int(entry.name), fields[19]))
+                      except ValueError:
+                          continue
+              return parents
+
+
+          def remember_tree(pid, owned):
+              pending = [(pid, None)]
+              visited = set()
+              parents = None
+              while pending:
+                  current, expected_start = pending.pop()
+                  if current in visited:
+                      continue
+                  visited.add(current)
+                  value = identity(current)
+                  if value is None or (expected_start is not None and value[0] != expected_start) or (
+                          current in owned and owned[current] != value[0]):
+                      continue
+                  owned[current] = value[0]
+                  try:
+                      children = [(int(child), None) for child in
+                                  Path(f"/proc/{current}/task/{current}/children").read_text().split()]
+                  except OSError:
+                      if parents is None:
+                          parents = parent_snapshot()
+                      children = parents.get(current, [])
+                  pending.extend(children)
 
 
           def signal_tree(child, owned, sig):
@@ -847,7 +938,8 @@ jobs:
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
                   return
               remember_tree(child.pid, owned)
-              groups = {child.pid}
+              leader = identity(child.pid)
+              groups = set() if leader is not None and child.pid in owned and leader[0] != owned[child.pid] else {child.pid}
               for pid, started in list(owned.items()):
                   current = identity(pid)
                   if current is None or current[0] != started or current[1] == "Z":
@@ -994,14 +1086,16 @@ jobs:
           CERTIFICATE = "3883a84d506b029db9d7cb6ddb7953c96ad3aa81a38e3e19290b3d50c4f9a26b"
           BUILD_TOOLS = "35.0.0"
           ABIS = ["arm64-v8a", "armeabi-v7a", "x86_64"]
+          MIN_SDK = 33
+          # Explicit signature audit range, not the installation floor. A modern-only
+          # apksigner range can skip v1/v2 after verifying v3; require all three schemes.
+          SIGNATURE_AUDIT_MIN_SDK = 21
           LIMIT = 512 * 1024 * 1024
           GATES = {
               "generated", "unit", "build-debug", "build-release", "build-upgrade-baseline",
-              "emulator-reboot (23)", "interaction-tests (23)", "interaction-tests (35)",
-              "first-install (23, settings-first)", "first-install (23, ime-first)",
-              "first-install (35, settings-first)", "first-install (35, ime-first)",
-              "upgrade-tests (23)", "upgrade-tests (35)", "word-table-tests (23)",
-              "word-table-tests (35)", "word-pack-quality (23)", "word-pack-quality (35)",
+              "emulator-reboot (35)", "interaction-tests (35)",
+              "first-install (35, settings-first)", "first-install (35, ime-first)", "first-install (35, settings-first-download)",
+              "upgrade-tests (35)", "word-table-tests (35)", "word-pack-quality (35)",
           }
 
           class ReleaseError(Exception):
@@ -1189,22 +1283,35 @@ jobs:
                       "debuggable": "application-debuggable" in badging,
                       "abis": sorted(re.findall(r"'([^']+)'", native[1])) if native else []}
 
-          def validate_apk(info):
+          def validate_apk(info, *, previous=False):
+              # Released inputs keep their real manifests. Accept the old 21 floor and
+              # subsequent supported releases; never require rebuilding the old APK.
+              floor = (SIGNATURE_AUDIT_MIN_SDK <= info["min_sdk"] <= MIN_SDK
+                       if previous else info["min_sdk"] == MIN_SDK)
               require(info["application_id"] == PACKAGE and not info["debuggable"]
-                      and info["min_sdk"] == 21 and info["abis"] == ABIS
+                      and floor and info["abis"] == ABIS
                       and re.fullmatch(r"\d+\.\d+\.\d+", info["version"])
                       and 0 < info["version_code"] <= 2100000000, "APK_IDENTITY")
 
-          def verify_signed(path, expected=CERTIFICATE):
+          def verify_signed(path, expected=CERTIFICATE, *, previous=False):
+              info = inspect_apk(path)
+              validate_apk(info, previous=previous)
               root, _ = sdk_tools()
-              result = command([root / "apksigner", "verify", "--verbose", "--print-certs",
-                                "--min-sdk-version", "21", path], env=java_environment())
-              text = result.stdout.decode("utf-8")
-              certificates = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)", text)
-              require(len(certificates) == 1 and certificates[0].lower() == expected, "SIGNED_CERTIFICATE")
+              def verify(floor):
+                  result = command([root / "apksigner", "verify", "--verbose", "--print-certs",
+                                    "--min-sdk-version", str(floor), path], env=java_environment())
+                  text = result.stdout.decode("utf-8")
+                  certificates = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)", text)
+                  require(len(certificates) == 1 and certificates[0].lower() == expected, "SIGNED_CERTIFICATE")
+                  return text
+              text = verify(SIGNATURE_AUDIT_MIN_SDK)
               require(all(re.search(r"Verified using v" + scheme + r" scheme .*: true", text)
                           for scheme in ("1", "2", "3")), "SIGNATURE_SCHEMES")
-              return {"v1": True, "v2": True, "v3": True, "certificate_sha256": expected}
+              if info["min_sdk"] != SIGNATURE_AUDIT_MIN_SDK:
+                  verify(info["min_sdk"])
+              return {"v1": True, "v2": True, "v3": True, "certificate_sha256": expected,
+                      "signature_audit_min_sdk": SIGNATURE_AUDIT_MIN_SDK,
+                      "signature_supported_min_sdk": info["min_sdk"]}
 
           def validate_run(value, current_sha, jobs):
               require(value.get("status") == "completed" and value.get("conclusion") == "success"
@@ -1214,7 +1321,9 @@ jobs:
                       and value.get("head_sha") == current_sha
                       and re.fullmatch(r"[0-9a-f]{40}", current_sha), "CI_SOURCE")
               by_name = {job["name"]: job for job in sorted(jobs, key=lambda value:value.get("id",0))}
-              require(GATES <= by_name.keys()
+              # Every job in this exact run must have a reviewed gate. Otherwise a new
+              # matrix entry could be silently ignored by a stale release helper.
+              require(GATES == by_name.keys()
                       and all(by_name[name].get("conclusion") == "success" for name in GATES), "CI_GATES")
 
           def trusted_run(run_id):
@@ -1236,6 +1345,8 @@ jobs:
               paths = ["AndroidManifest.xml", ".gitmodules", "build.gradle.kts", "settings.gradle.kts", "gradle.properties",
                        "proguard-rules.pro", "gradle", "gradlew", "srcs", "res", "assets", "native", "vendor",
                        "gen_layouts.py", "gen_method_xml.py", "gen_emoji.py", "scripts/prepare_rime.py",
+                       "scripts/prepare_word_pack.py", "scripts/prepare_wanxiang.py", "scripts/prepare_rime_delivery.py",
+                       "scripts/apk_asset_inventory.py",
                        "scripts/gen_phonetic_pages.py"]
               tree = command(["git", "ls-tree", "-r", "-z", "HEAD", "--", *paths]).stdout
               require(tree, "APPLICATION_INPUTS_EMPTY")
@@ -1323,9 +1434,10 @@ jobs:
                               and record["version_code"] < info["version_code"], "PREVIOUS_RELEASE_IDENTITY")
                       release_asset(previous, "miancak-" + record["version"] + ".apk", output / "previous.apk")
                       require(file_sha(output / "previous.apk") == record["apk_sha256"], "PREVIOUS_APK_DIGEST")
-                      verify_signed(output / "previous.apk")
+                      verify_signed(output / "previous.apk", previous=True)
                       old = inspect_apk(output / "previous.apk")
-                      require(old["version_code"] == record["version_code"] and old["application_id"] == PACKAGE,
+                      require(old["version_code"] == record["version_code"] and old["application_id"] == PACKAGE
+                              and old["version"] == record["version"],
                               "PREVIOUS_APK_IDENTITY")
                       manifest["previous_release"] = {"tag": previous["tag_name"], "version": old["version"],
                                                       "version_code": old["version_code"],
@@ -1511,7 +1623,7 @@ jobs:
                       ops.command([root / "apksigner", "sign", "--ks", key_file, "--ks-type", "PKCS12",
                                    "--ks-pass", "env:MIANCAK_RELEASE_STORE_PASSWORD",
                                    "--key-pass", "env:MIANCAK_RELEASE_STORE_PASSWORD",
-                                   "--min-sdk-version", "21", "--v1-signing-enabled", "true",
+                                   "--min-sdk-version", str(actual["min_sdk"]), "--v1-signing-enabled", "true",
                                    "--v2-signing-enabled", "true", "--v3-signing-enabled", "true",
                                    "--v4-signing-enabled", "false", "--out", destination, unsigned], env=env)
                   ops.require(private_dir is not None and not private_dir.exists(), "SIGNING_CLEANUP")
@@ -1702,7 +1814,7 @@ jobs:
           PREPARED_DIGEST: ${{ needs.prepare.outputs.artifact_digest }}
         run: |
           python "$RUNNER_TEMP/miancak-release-runtime/release_ops.py" fetch-prepared --artifact-id "$PREPARED_ID" --run-id "$GITHUB_RUN_ID" --digest "$PREPARED_DIGEST" --ci-run-id "$MIANCAK_CI_RUN_ID" --output "$RUNNER_TEMP/miancak-release-input"
-      - name: Sign with the registered certificate, verify API 21 signatures and clean private staging
+      - name: Sign with the registered certificate, audit v1/v2/v3 and verify the declared SDK range and clean private staging
         env:
           MIANCAK_RELEASE_KEYSTORE_B64: ${{ secrets.MIANCAK_RELEASE_KEYSTORE_B64 }}
           MIANCAK_RELEASE_STORE_PASSWORD: ${{ secrets.MIANCAK_RELEASE_STORE_PASSWORD }}
@@ -1738,7 +1850,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [23, 35]
+        api: [35]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1760,11 +1872,14 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Install and actually use the formally signed APK, preserve data and reboot
+        id: device-tests
+        env:
+          MIANCAK_TEST_DISPOSABLE_GUEST: "true"
         uses: reactivecircus/android-emulator-runner@b530d96654c385303d652368551fb075bc2f0b6b # v2.35.0
         with:
           api-level: 35
           system-image-api-level: ${{ matrix.api }}
-          emulator-build: ${{ matrix.api == 23 && '13823996' || '16428233' }}
+          emulator-build: '16428233'
           arch: x86_64
           target: google_apis
           avd-name: miancak-release-${{ matrix.api }}
@@ -1772,13 +1887,20 @@ jobs:
           disable-animations: true
           pre-emulator-launch-script: sed -i 's/^hw.keyboard=.*/hw.keyboard=no/' "$HOME/.android/avd/miancak-release-${{ matrix.api }}.avd/config.ini"
           emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-back none
-          script: python tools/release/device_smoke.py --api ${{ matrix.api }} --prepared prepared --signed signed --timeout-seconds 1200
-      - name: Preserve only synthetic APK acceptance evidence
+          script: python3 scripts/public_test_evidence.py run --scenario release -- python tools/release/device_smoke.py --api ${{ matrix.api }} --prepared prepared --signed signed --timeout-seconds 1200
+      - name: Stage typed public device evidence
         if: always()
+        id: public-evidence
+        timeout-minutes: 2
+        run: python3 scripts/public_test_evidence.py stage --scenario release --outcome '${{ steps.device-tests.outcome }}' --source '${{ needs.prepare.outputs.source_sha }}' --api '${{ matrix.api }}'
+      - name: Preserve only synthetic APK acceptance evidence
+        if: ${{ always() && steps.public-evidence.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: signed-release-acceptance-${{ matrix.api }}-${{ needs.prepare.outputs.source_sha }}
-          path: test-results/release/
+          path: |
+            public-test-results/summary.json
+            public-test-results/heartbeat.jsonl
           retention-days: 14
 
   publish:
@@ -1844,25 +1966,60 @@ jobs:
               return seconds, remaining
 
 
-          def identity(pid):
-              """Linux start time prevents signaling an unrelated process after PID reuse."""
+          def process_stat(pid):
               try:
-                  fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-                  return fields[19], fields[0]
+                  return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
               except (OSError, IndexError):
                   return None
 
 
-          def remember_tree(pid, owned):
-              value = identity(pid)
-              if value is not None:
-                  owned[pid] = value[0]
+          def identity(pid):
+              """Linux start time prevents signaling an unrelated process after PID reuse."""
+              fields = process_stat(pid)
+              return (fields[19], fields[0]) if fields and len(fields) > 19 else None
+
+
+          def parent_snapshot():
+              """Some procfs implementations omit task/*/children but expose stat PPids."""
+              parents = {}
               try:
-                  children = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+                  entries = list(Path("/proc").iterdir())
               except OSError:
-                  return
-              for child in children:
-                  remember_tree(int(child), owned)
+                  return parents
+              for entry in entries:
+                  if not entry.name.isdecimal():
+                      continue
+                  fields = process_stat(entry.name)
+                  if fields and len(fields) > 19:
+                      try:
+                          parents.setdefault(int(fields[1]), []).append((int(entry.name), fields[19]))
+                      except ValueError:
+                          continue
+              return parents
+
+
+          def remember_tree(pid, owned):
+              pending = [(pid, None)]
+              visited = set()
+              parents = None
+              while pending:
+                  current, expected_start = pending.pop()
+                  if current in visited:
+                      continue
+                  visited.add(current)
+                  value = identity(current)
+                  if value is None or (expected_start is not None and value[0] != expected_start) or (
+                          current in owned and owned[current] != value[0]):
+                      continue
+                  owned[current] = value[0]
+                  try:
+                      children = [(int(child), None) for child in
+                                  Path(f"/proc/{current}/task/{current}/children").read_text().split()]
+                  except OSError:
+                      if parents is None:
+                          parents = parent_snapshot()
+                      children = parents.get(current, [])
+                  pending.extend(children)
 
 
           def signal_tree(child, owned, sig):
@@ -1872,7 +2029,8 @@ jobs:
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
                   return
               remember_tree(child.pid, owned)
-              groups = {child.pid}
+              leader = identity(child.pid)
+              groups = set() if leader is not None and child.pid in owned and leader[0] != owned[child.pid] else {child.pid}
               for pid, started in list(owned.items()):
                   current = identity(pid)
                   if current is None or current[0] != started or current[1] == "Z":
@@ -2019,14 +2177,16 @@ jobs:
           CERTIFICATE = "3883a84d506b029db9d7cb6ddb7953c96ad3aa81a38e3e19290b3d50c4f9a26b"
           BUILD_TOOLS = "35.0.0"
           ABIS = ["arm64-v8a", "armeabi-v7a", "x86_64"]
+          MIN_SDK = 33
+          # Explicit signature audit range, not the installation floor. A modern-only
+          # apksigner range can skip v1/v2 after verifying v3; require all three schemes.
+          SIGNATURE_AUDIT_MIN_SDK = 21
           LIMIT = 512 * 1024 * 1024
           GATES = {
               "generated", "unit", "build-debug", "build-release", "build-upgrade-baseline",
-              "emulator-reboot (23)", "interaction-tests (23)", "interaction-tests (35)",
-              "first-install (23, settings-first)", "first-install (23, ime-first)",
-              "first-install (35, settings-first)", "first-install (35, ime-first)",
-              "upgrade-tests (23)", "upgrade-tests (35)", "word-table-tests (23)",
-              "word-table-tests (35)", "word-pack-quality (23)", "word-pack-quality (35)",
+              "emulator-reboot (35)", "interaction-tests (35)",
+              "first-install (35, settings-first)", "first-install (35, ime-first)", "first-install (35, settings-first-download)",
+              "upgrade-tests (35)", "word-table-tests (35)", "word-pack-quality (35)",
           }
 
           class ReleaseError(Exception):
@@ -2214,22 +2374,35 @@ jobs:
                       "debuggable": "application-debuggable" in badging,
                       "abis": sorted(re.findall(r"'([^']+)'", native[1])) if native else []}
 
-          def validate_apk(info):
+          def validate_apk(info, *, previous=False):
+              # Released inputs keep their real manifests. Accept the old 21 floor and
+              # subsequent supported releases; never require rebuilding the old APK.
+              floor = (SIGNATURE_AUDIT_MIN_SDK <= info["min_sdk"] <= MIN_SDK
+                       if previous else info["min_sdk"] == MIN_SDK)
               require(info["application_id"] == PACKAGE and not info["debuggable"]
-                      and info["min_sdk"] == 21 and info["abis"] == ABIS
+                      and floor and info["abis"] == ABIS
                       and re.fullmatch(r"\d+\.\d+\.\d+", info["version"])
                       and 0 < info["version_code"] <= 2100000000, "APK_IDENTITY")
 
-          def verify_signed(path, expected=CERTIFICATE):
+          def verify_signed(path, expected=CERTIFICATE, *, previous=False):
+              info = inspect_apk(path)
+              validate_apk(info, previous=previous)
               root, _ = sdk_tools()
-              result = command([root / "apksigner", "verify", "--verbose", "--print-certs",
-                                "--min-sdk-version", "21", path], env=java_environment())
-              text = result.stdout.decode("utf-8")
-              certificates = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)", text)
-              require(len(certificates) == 1 and certificates[0].lower() == expected, "SIGNED_CERTIFICATE")
+              def verify(floor):
+                  result = command([root / "apksigner", "verify", "--verbose", "--print-certs",
+                                    "--min-sdk-version", str(floor), path], env=java_environment())
+                  text = result.stdout.decode("utf-8")
+                  certificates = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)", text)
+                  require(len(certificates) == 1 and certificates[0].lower() == expected, "SIGNED_CERTIFICATE")
+                  return text
+              text = verify(SIGNATURE_AUDIT_MIN_SDK)
               require(all(re.search(r"Verified using v" + scheme + r" scheme .*: true", text)
                           for scheme in ("1", "2", "3")), "SIGNATURE_SCHEMES")
-              return {"v1": True, "v2": True, "v3": True, "certificate_sha256": expected}
+              if info["min_sdk"] != SIGNATURE_AUDIT_MIN_SDK:
+                  verify(info["min_sdk"])
+              return {"v1": True, "v2": True, "v3": True, "certificate_sha256": expected,
+                      "signature_audit_min_sdk": SIGNATURE_AUDIT_MIN_SDK,
+                      "signature_supported_min_sdk": info["min_sdk"]}
 
           def validate_run(value, current_sha, jobs):
               require(value.get("status") == "completed" and value.get("conclusion") == "success"
@@ -2239,7 +2412,9 @@ jobs:
                       and value.get("head_sha") == current_sha
                       and re.fullmatch(r"[0-9a-f]{40}", current_sha), "CI_SOURCE")
               by_name = {job["name"]: job for job in sorted(jobs, key=lambda value:value.get("id",0))}
-              require(GATES <= by_name.keys()
+              # Every job in this exact run must have a reviewed gate. Otherwise a new
+              # matrix entry could be silently ignored by a stale release helper.
+              require(GATES == by_name.keys()
                       and all(by_name[name].get("conclusion") == "success" for name in GATES), "CI_GATES")
 
           def trusted_run(run_id):
@@ -2261,6 +2436,8 @@ jobs:
               paths = ["AndroidManifest.xml", ".gitmodules", "build.gradle.kts", "settings.gradle.kts", "gradle.properties",
                        "proguard-rules.pro", "gradle", "gradlew", "srcs", "res", "assets", "native", "vendor",
                        "gen_layouts.py", "gen_method_xml.py", "gen_emoji.py", "scripts/prepare_rime.py",
+                       "scripts/prepare_word_pack.py", "scripts/prepare_wanxiang.py", "scripts/prepare_rime_delivery.py",
+                       "scripts/apk_asset_inventory.py",
                        "scripts/gen_phonetic_pages.py"]
               tree = command(["git", "ls-tree", "-r", "-z", "HEAD", "--", *paths]).stdout
               require(tree, "APPLICATION_INPUTS_EMPTY")
@@ -2348,9 +2525,10 @@ jobs:
                               and record["version_code"] < info["version_code"], "PREVIOUS_RELEASE_IDENTITY")
                       release_asset(previous, "miancak-" + record["version"] + ".apk", output / "previous.apk")
                       require(file_sha(output / "previous.apk") == record["apk_sha256"], "PREVIOUS_APK_DIGEST")
-                      verify_signed(output / "previous.apk")
+                      verify_signed(output / "previous.apk", previous=True)
                       old = inspect_apk(output / "previous.apk")
-                      require(old["version_code"] == record["version_code"] and old["application_id"] == PACKAGE,
+                      require(old["version_code"] == record["version_code"] and old["application_id"] == PACKAGE
+                              and old["version"] == record["version"],
                               "PREVIOUS_APK_IDENTITY")
                       manifest["previous_release"] = {"tag": previous["tag_name"], "version": old["version"],
                                                       "version_code": old["version_code"],

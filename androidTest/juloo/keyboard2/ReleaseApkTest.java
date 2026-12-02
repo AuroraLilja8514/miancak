@@ -39,33 +39,50 @@ public final class ReleaseApkTest
     // It does not initialize or modify any preferences in the release package.
     geometry = Config.forPreview(driver, driver.getSharedPreferences("release-geometry", 0));
     String phase = InstrumentationRegistry.getArguments().getString("releasePhase", "verify");
+    Throwable primary = null;
     try
     {
       launch();
+      android.util.Log.i("MiancakReleaseTest", "launcher-ready");
       if (phase.equals("prepare")) setPreferenceMarkers();
       else assertPreferenceMarkers();
+      android.util.Log.i("MiancakReleaseTest", "preferences-verified");
+      boolean setup = InstrumentationRegistry.getArguments().getString("releaseSetup", "false").equals("true");
+      if (setup) WanxiangSetupTest.installSignedAppFromNetwork(driver, device, APP);
+      android.net.ConnectivityManager network = driver.getSystemService(android.net.ConnectivityManager.class);
+      assertNotNull(network);
+      assertNull("Signed receiver check must run offline", network.getActiveNetwork());
       launch();
       focusEditor();
+      if (setup && "EN".equals(node("miancak_language").getText())) node("miancak_language").click();
+      assertTrue(device.wait(Until.hasObject(By.res(APP, "miancak_language").text("中文")), 15000));
       assertEquals("中文", node("miancak_language").getText());
       type("nihao");
       UiObject2 candidate = device.wait(Until.findObject(By.descStartsWith("Candidate 1: ").text("你好")), 180000);
       assertNotNull("Real release did not deploy offline Rime or produce 你好", candidate);
       candidate.click();
       awaitEditor("你好");
+      android.util.Log.i("MiancakReleaseTest", "offline-chinese-committed");
       node("miancak_language").click();
       assertTrue(device.wait(Until.hasObject(By.res(APP, "miancak_language").text("EN")), 15000));
       type("hello");
       awaitEditor("你好hello");
+      android.util.Log.i("MiancakReleaseTest", "offline-english-committed");
       node("miancak_language").click();
       assertTrue(device.wait(Until.hasObject(By.res(APP, "miancak_language").text("中文")), 15000));
       screenshot(phase + "-actual-release-input");
       device.pressBack();
       assertPreferenceMarkers();
     }
+    catch (Exception | Error failure)
+    {
+      primary = failure;
+      throw failure;
+    }
     finally
     {
-      screenshot(phase + "-final");
-      device.unfreezeRotation();
+      try { screenshot(phase + "-final"); }
+      finally { ProgressEvidence.cleanup(primary, device::unfreezeRotation); }
     }
   }
 
@@ -243,12 +260,22 @@ public final class ReleaseApkTest
         device.wait(Until.hasObject(By.res(APP,"launcher_tryhere_area").text(expected)),20000));
   }
 
-  private void screenshot(String name) throws Exception
+  /** Optional private failure evidence must never replace a receiver assertion. */
+  private void screenshot(String name)
   {
-    File directory=driver.getExternalFilesDir("release-results");
-    assertTrue(directory.isDirectory()||directory.mkdirs());
-    device.waitForIdle();
-    assertTrue(device.takeScreenshot(new File(directory,name+".png")));
-    device.dumpWindowHierarchy(new File(directory,name+".xml"));
+    try
+    {
+      File directory = driver.getExternalFilesDir("release-results");
+      if (directory == null) directory = new File(driver.getCacheDir(), "release-results");
+      if (!directory.isDirectory() && !directory.mkdirs()) throw new java.io.IOException("result directory");
+      if (!device.takeScreenshot(new File(directory, name + ".png")))
+        android.util.Log.w("MiancakReleaseTest", "optional-screenshot-unavailable");
+      device.dumpWindowHierarchy(new File(directory, name + ".xml"));
+    }
+    catch (Exception optionalEvidenceFailure)
+    {
+      android.util.Log.w("MiancakReleaseTest", "optional-ui-evidence-unavailable: "
+          + optionalEvidenceFailure.getClass().getSimpleName());
+    }
   }
 }

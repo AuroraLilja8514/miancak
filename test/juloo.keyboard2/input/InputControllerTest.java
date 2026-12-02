@@ -52,6 +52,44 @@ public class InputControllerTest
     assertEquals("hello", editor.text());
   }
 
+  @Test public void offlinePreparationErrorIsSpecificAndAnExplicitRetryKeepsEnglishUsable() throws Exception
+  {
+    Queue worker = new Queue(), ui = new Queue(); Editor editor = new Editor(); int[] starts = {0};
+    FakeEngine engine = new FakeEngine();
+    InputController controller = new InputController(worker, ui, () -> {
+      if (++starts[0] == 1) throw new OfflineDataException(new java.io.IOException("private local path must not be displayed"));
+      return engine;
+    }, snapshot -> {});
+    controller.startEditor(editor, Mode.CHINESE, true, true); worker.all(); ui.all();
+    assertEquals(OfflineDataException.MESSAGE, controller.snapshot().error);
+    assertEquals(Mode.ENGLISH, controller.snapshot().mode); assertFalse(controller.snapshot().initializing);
+    controller.submit(engineText("hello")); assertEquals("hello", editor.text());
+    controller.submit(TOGGLE_LANGUAGE); worker.all(); ui.all();
+    assertEquals(Mode.CHINESE, controller.snapshot().mode); assertEquals("", controller.snapshot().error); assertEquals(2, starts[0]);
+  }
+
+  @Test public void retainedDataNoticeSurvivesDirectAndQueuedInputAndEndsWithTheSession()
+  {
+    Queue worker = new Queue(), ui = new Queue(); Editor editor = new Editor(); FakeEngine engine = new FakeEngine(); engine.retained = true;
+    InputController controller = new InputController(worker, ui, () -> engine, snapshot -> {});
+    controller.startEditor(editor, Mode.CHINESE, true, true); worker.all(); ui.all();
+    assertTrue(controller.snapshot().retainedData);
+    controller.submit(literalText("。")); assertTrue(controller.snapshot().retainedData); assertEquals("。", editor.text());
+    controller.submit(engineText("nihao")); worker.all(); ui.all(); assertTrue(controller.snapshot().retainedData);
+    controller.submit(TOGGLE_LANGUAGE); worker.all(); ui.all(); assertFalse(controller.snapshot().retainedData);
+    controller.finishEditor(); worker.all(); ui.all(); assertFalse(controller.snapshot().retainedData);
+  }
+
+  @Test public void oldRetainedSessionCannotPublishNoticeIntoAChangedEditor()
+  {
+    Queue worker = new Queue(), ui = new Queue(); FakeEngine engine = new FakeEngine(); engine.retained = true;
+    InputController controller = new InputController(worker, ui, () -> engine, snapshot -> {});
+    controller.startEditor(new Editor(), Mode.CHINESE, true, true); worker.all();
+    controller.startEditor(new Editor(), Mode.ENGLISH, false, false); ui.all();
+    assertFalse(controller.snapshot().retainedData); assertEquals(Mode.ENGLISH, controller.snapshot().mode);
+    worker.all(); ui.all(); assertFalse(controller.snapshot().retainedData);
+  }
+
   @Test public void returningToTheCurrentProfileIsImmediateAndKeepsCandidateRevision()
   {
     Harness h = new Harness(Mode.CHINESE);
@@ -72,14 +110,41 @@ public class InputControllerTest
     h.controller.setLanguage(Mode.ENGLISH, () -> callbacks[0]++);
     h.controller.setLanguage(Mode.ENGLISH, () -> callbacks[0]++);
     h.flush();
-    assertEquals("你好", h.editor.text());
+    assertEquals("nihao", h.editor.text());
     assertEquals(Mode.ENGLISH, h.controller.snapshot().mode);
     assertEquals(2, callbacks[0]);
   }
-  @Test public void failedConfirmationDoesNotApplyTheSelectedProfile()
+  @Test public void auxiliaryPageConfirmsQueuedCompositionBeforeLiteralInput()
   {
     Harness h = new Harness(Mode.CHINESE);
-    h.engine.failConfirm = true;
+    int[] callbacks = {0};
+    h.controller.submit(engineText("nihao"));
+    assertTrue(h.controller.openAuxiliaryPage(() -> {
+      assertEquals("你好", h.editor.text());
+      assertEquals(Mode.ENGLISH, h.controller.snapshot().mode);
+      callbacks[0]++;
+    }));
+    h.flush();
+    h.controller.submit(literalText("。")); h.flush();
+    assertEquals("你好。", h.editor.text());
+    assertEquals(1, callbacks[0]); assertFalse(h.engine.calls.contains("english"));
+  }
+
+  @Test public void changedEditorRejectsOldAuxiliaryCommitAndCallback()
+  {
+    Harness h = new Harness(Mode.CHINESE);
+    h.controller.submit(engineText("nihao")); h.flush();
+    int[] callbacks = {0};
+    assertTrue(h.controller.openAuxiliaryPage(() -> callbacks[0]++)); h.worker.all();
+    Editor next = new Editor();
+    h.controller.startEditor(next, Mode.CHINESE, true, false); h.flush();
+    assertEquals("", h.editor.text()); assertEquals("", next.text()); assertEquals(0, callbacks[0]);
+  }
+
+  @Test public void failedEnglishHandoffDoesNotApplyTheSelectedProfile()
+  {
+    Harness h = new Harness(Mode.CHINESE);
+    h.engine.failEnglish = true;
     int[] callbacks = {0};
     h.controller.submit(engineText("nihao"));
     h.controller.setLanguage(Mode.ENGLISH, () -> callbacks[0]++);
@@ -208,6 +273,81 @@ public class InputControllerTest
     assertEquals("你好", h.editor.text());
   }
 
+  @Test public void displayedCandidateSurvivesPendingAppendAndCommitsExactlyOnce()
+  {
+    Harness h = new Harness(Mode.CHINESE);
+    h.engine.lastPage = false;
+    h.controller.submit(engineText("shi")); h.flush();
+    InputSnapshot displayed = h.controller.snapshot();
+    h.controller.moreCandidates(displayed);
+    h.worker.all(); // The extended list exists on the worker and the old row is still displayed.
+    assertSame(displayed, h.controller.snapshot());
+    int[] applied = {0};
+    Runnable accepted = () -> { assertEquals("候选", h.editor.text()); applied[0]++; };
+    h.controller.select(displayed, 1, accepted);
+    h.controller.select(displayed, 1, accepted);
+    h.worker.all();
+    assertEquals(0, applied[0]);
+    h.ui.all();
+    assertEquals("候选", h.editor.text());
+    assertEquals(1, applied[0]);
+    assertEquals(1, h.engine.calls.stream().filter(call -> call.equals("select:1")).count());
+  }
+
+  @Test public void aLoadThatChangesRankCannotSelectOrCloseTheOldPanel()
+  {
+    Harness h = new Harness(Mode.CHINESE);
+    h.engine.lastPage = false;
+    h.engine.changePrefix = true;
+    h.controller.submit(engineText("shi")); h.flush();
+    InputSnapshot displayed = h.controller.snapshot();
+    h.controller.moreCandidates(displayed);
+    h.controller.select(displayed, 1, () -> fail("A reordered view cannot close the panel"));
+    h.flush();
+    assertEquals("", h.editor.text());
+    assertFalse(h.engine.calls.contains("select:1"));
+    assertEquals("改序", h.controller.snapshot().engine.candidates.get(1));
+  }
+
+  @Test public void identicalDisplayStringsCannotSubstituteForNativeCandidateIdentity()
+  {
+    Harness h = new Harness(Mode.CHINESE);
+    h.engine.lastPage = false; h.engine.changeIdentity = true;
+    h.controller.submit(engineText("shi")); h.flush();
+    InputSnapshot displayed = h.controller.snapshot();
+    h.controller.moreCandidates(displayed); h.worker.all();
+    h.controller.select(displayed, 1, () -> fail("An unverified mapping cannot close the panel"));
+    h.flush();
+    assertEquals("", h.editor.text());
+    assertFalse(h.engine.calls.contains("select:1"));
+  }
+
+  @Test public void missingChineseSetupKeepsEnglishInputAvailableWithoutRetryingOnOrdinaryKeys()
+  {
+    Harness h = new Harness(Mode.ENGLISH);
+    h.setupMissing = true;
+    h.controller.setLanguage(Mode.CHINESE, () -> fail("Chinese setup is incomplete"));
+    h.flush();
+    assertEquals(OfflineDataException.SETUP_MESSAGE, h.controller.snapshot().error);
+    assertEquals(Mode.ENGLISH, h.controller.snapshot().mode);
+    h.controller.submit(engineText("hello")); h.controller.submit(literalText("!")); h.flush();
+    assertEquals("hello!", h.editor.text()); assertEquals(1, h.creations);
+    h.setupMissing = false;
+    h.controller.setLanguage(Mode.CHINESE, null); h.flush();
+    assertEquals(Mode.CHINESE, h.controller.snapshot().mode);
+  }
+
+  @Test public void editorRejectionDoesNotAcknowledgeACandidateTap()
+  {
+    Harness h = new Harness(Mode.CHINESE);
+    h.controller.submit(engineText("nihao")); h.flush();
+    h.editor.reject = true;
+    h.controller.select(h.controller.snapshot(), 0, () -> fail("Rejected delivery cannot close the panel"));
+    h.flush();
+    assertEquals("", h.editor.text());
+    assertFalse(h.controller.snapshot().engineAllowed);
+  }
+
   @Test public void candidateTapFromAnOldEditorIsIgnored()
   {
     Harness h = new Harness(Mode.CHINESE);
@@ -220,17 +360,128 @@ public class InputControllerTest
     assertTrue(h.controller.snapshot().engine.composing);
   }
 
-  @Test public void failedConfirmationDoesNotAppendLiteralOrSwitchLanguage()
+  @Test public void completedCandidateWorkCannotWriteAfterTheEditorIsReplaced()
+  {
+    Harness h = new Harness(Mode.CHINESE);
+    h.engine.lastPage = false;
+    h.controller.submit(engineText("shi")); h.flush();
+    InputSnapshot displayed = h.controller.snapshot();
+    h.controller.moreCandidates(displayed);
+    h.controller.select(displayed, 1, () -> fail("The old editor must not acknowledge a tap"));
+    h.worker.all();
+    assertTrue("Native selection finishes before editor replacement", h.engine.calls.contains("select:1"));
+    assertEquals("", h.editor.text());
+
+    Editor replacement = new Editor();
+    h.controller.startEditor(replacement, Mode.CHINESE, true, true);
+    h.flush();
+    assertEquals("", h.editor.text());
+    assertEquals("", replacement.text());
+    assertFalse(h.controller.snapshot().engine.composing);
+
+    h.controller.submit(engineText("di")); h.flush();
+    h.controller.select(h.controller.snapshot(), 0); h.flush();
+    assertEquals("第", replacement.text());
+    assertEquals("", h.editor.text());
+  }
+
+  @Test public void failedLiteralConfirmationCanStillReleaseRawInputToEnglish()
   {
     Harness h = new Harness(Mode.CHINESE);
     h.controller.submit(engineText("nihao")); h.flush();
     h.engine.failConfirm = true;
     h.controller.submit(literalText("。"));
-    h.controller.submit(TOGGLE_LANGUAGE); h.flush();
+    h.flush();
     assertEquals("", h.editor.text());
     assertEquals(Mode.CHINESE, h.controller.snapshot().mode);
     assertTrue(h.controller.snapshot().engine.composing);
     assertFalse(h.controller.snapshot().error.isEmpty());
+    h.controller.submit(TOGGLE_LANGUAGE); h.flush();
+    assertEquals("nihao", h.editor.text());
+    assertEquals(Mode.ENGLISH, h.controller.snapshot().mode);
+    assertFalse(h.controller.snapshot().engine.composing);
+    assertEquals("", h.controller.snapshot().error);
+  }
+
+  @Test public void englishHandoffUsesQueuedRawInputAndDoesNotChooseFirstCandidate()
+  {
+    Harness h = new Harness(Mode.CHINESE); h.engine.failConfirm = true;
+    h.controller.submit(engineText("nihao"));
+    h.controller.setLanguage(Mode.ENGLISH, null);
+    h.controller.submit(engineText("World"));
+    h.worker.all(); assertEquals("", h.editor.text()); h.ui.all();
+    assertEquals("nihaoWorld", h.editor.text()); assertEquals(Mode.ENGLISH, h.controller.snapshot().mode);
+    assertEquals(Arrays.asList("text:nihao", "english"), h.engine.calls);
+  }
+
+  @Test public void completedManualShiftReleasesQueuedChineseInputOnlyOnce()
+  {
+    Harness h = new Harness(Mode.CHINESE); int[] requests = {0};
+    juloo.keyboard2.SemanticKeyAdapter adapter = new juloo.keyboard2.SemanticKeyAdapter(h.controller, () -> {}, () -> {
+      requests[0]++; h.controller.setLanguage(Mode.ENGLISH, null);
+    });
+    h.controller.submit(engineText("nihao")); adapter.shiftActivated(); h.flush();
+    assertEquals("nihao", h.editor.text()); assertEquals(1, requests[0]);
+    adapter.shiftActivated(); h.flush(); assertEquals(1, requests[0]); assertEquals("nihao", h.editor.text());
+  }
+
+  @Test public void idleManualShiftDoesNotChangeChineseModeOrConfirmAnything()
+  {
+    Harness h = new Harness(Mode.CHINESE); int[] requests = {0};
+    juloo.keyboard2.SemanticKeyAdapter adapter = new juloo.keyboard2.SemanticKeyAdapter(h.controller, () -> {}, () -> requests[0]++);
+    adapter.shiftActivated(); h.flush(); assertEquals(0, requests[0]); assertEquals(Mode.CHINESE, h.controller.snapshot().mode);
+    assertEquals("", h.editor.text()); assertTrue(h.engine.calls.isEmpty());
+  }
+
+  @Test public void manualShiftWhileOnlyInitializingRetainsIdleCapitalization()
+  {
+    Queue worker = new Queue(), ui = new Queue(); int[] requests = {0};
+    InputController controller = new InputController(worker, ui, FakeEngine::new, snapshot -> {});
+    controller.startEditor(new Editor(), Mode.CHINESE, true, true);
+    assertTrue(controller.snapshot().initializing); assertTrue(controller.hasPendingRequests());
+    new juloo.keyboard2.SemanticKeyAdapter(controller, () -> {}, () -> requests[0]++).shiftActivated();
+    assertEquals(0, requests[0]);
+  }
+
+  @Test public void manualShiftInProtectedEditorDoesNotStartChineseOrChangeMode()
+  {
+    Harness h = new Harness(Mode.ENGLISH); h.controller.startEditor(h.editor, Mode.ENGLISH, false, false); h.flush();
+    int[] requests = {0}; juloo.keyboard2.SemanticKeyAdapter adapter = new juloo.keyboard2.SemanticKeyAdapter(h.controller, () -> {}, () -> requests[0]++);
+    adapter.shiftActivated(); h.flush(); assertEquals(0, requests[0]); assertEquals(0, h.creations);
+  }
+
+  @Test public void explicitPartialSelectionIsPreservedWithOnlyTheRemainingRawLetters()
+  {
+    Harness h = new Harness(Mode.CHINESE); h.engine.partialSelection = true;
+    h.controller.submit(engineText("nihaoshijie")); h.flush();
+    h.controller.select(h.controller.snapshot(), 0); h.flush();
+    assertEquals("", h.editor.text()); assertTrue(h.controller.snapshot().engine.composing);
+    h.controller.setLanguage(Mode.ENGLISH, null); h.flush();
+    assertEquals("你好shijie", h.editor.text()); assertEquals(Mode.ENGLISH, h.controller.snapshot().mode);
+  }
+
+  @Test public void fullySelectedTextIsNotDuplicatedWhenSwitchingToEnglish()
+  {
+    Harness h = new Harness(Mode.CHINESE); h.controller.submit(engineText("nihao")); h.flush();
+    h.controller.select(h.controller.snapshot(), 0); h.flush(); assertEquals("你好", h.editor.text());
+    h.controller.setLanguage(Mode.ENGLISH, null); h.flush();
+    assertEquals("你好", h.editor.text()); assertFalse(h.engine.calls.contains("english"));
+  }
+
+  @Test public void rejectedEnglishHandoffCannotPublishTheLayoutCallback()
+  {
+    Harness h = new Harness(Mode.CHINESE); h.controller.submit(engineText("nihao")); h.flush();
+    int[] applied = {0}; h.editor.reject = true;
+    h.controller.setLanguage(Mode.ENGLISH, () -> applied[0]++); h.flush();
+    assertEquals(0, applied[0]); assertEquals("", h.editor.text()); assertFalse(h.controller.snapshot().engineAllowed);
+  }
+
+  @Test public void changedEditorCannotReceiveOldEnglishHandoffOrLayoutCallback()
+  {
+    Harness h = new Harness(Mode.CHINESE); h.controller.submit(engineText("nihao")); h.flush();
+    int[] applied = {0}; h.controller.setLanguage(Mode.ENGLISH, () -> applied[0]++); h.worker.all();
+    Editor next = new Editor(); h.controller.startEditor(next, Mode.CHINESE, true, false); h.flush();
+    assertEquals("", h.editor.text()); assertEquals("", next.text()); assertEquals(0, applied[0]);
   }
 
   @Test public void enterAndFollowingTextKeepTheirPlaceAfterConfirmation()
@@ -465,11 +716,11 @@ public class InputControllerTest
 
   private static final class FakeEngine implements CompositionEngine
   {
-    String raw = "";
+    String raw = "", chosenPrefix = "";
     final List<String> calls = new ArrayList<>();
     final List<Boolean> learning = new ArrayList<>();
-    boolean failConfirm, partialFailure;
-    boolean lastPage=true;
+    boolean failConfirm, failEnglish, partialFailure, partialSelection;
+    boolean lastPage=true, changePrefix, changeIdentity;
     int closes;
     String selected() { return raw.equals("nihao") ? "你好" : raw.equals("di") ? "第" : raw.equals("ni") ? "你" : raw; }
     EngineResult result(boolean handled, String commit)
@@ -488,12 +739,19 @@ public class InputControllerTest
       if (failConfirm) return result(false, "");
       String text = selected(); raw = ""; return result(true, text);
     }
+    @Override public EngineResult releaseToEnglish()
+    {
+      calls.add("english"); if (failEnglish) return result(false, "");
+      String text = chosenPrefix + raw; chosenPrefix = ""; raw = ""; return result(true, text);
+    }
     @Override public EngineResult backspace() { raw = raw.substring(0, raw.length() - 1); return result(true, ""); }
     @Override public EngineResult space() { return confirm(); }
-    @Override public EngineResult clear() { raw = ""; return result(true, ""); }
+    @Override public EngineResult clear() { raw = ""; chosenPrefix = ""; return result(true, ""); }
     @Override public EngineResult select(int index)
     {
       calls.add("select:" + index);
+      if (partialSelection && index == 0 && raw.equals("nihaoshijie"))
+      { chosenPrefix = "你好"; raw = "shijie"; return result(true, ""); }
       if (index == 0) return confirm();
       raw = ""; return result(true, "候选");
     }
@@ -501,8 +759,11 @@ public class InputControllerTest
     @Override public EngineResult candidates(int limit)
     {
       calls.add("candidates:"+limit);String[] values=new String[limit];Arrays.fill(values,"候选");values[0]=selected();
-      return new EngineResult(true,"",raw,values,0,true,false);
+      if (changePrefix) values[1] = "改序";
+      return new EngineResult(true,"",raw,values,0,true,false, !changePrefix && !changeIdentity);
     }
+    boolean retained;
+    @Override public boolean usesRetainedData() { return retained; }
     @Override public void setLearning(boolean enabled) { learning.add(enabled); }
     @Override public void close() { closes++; }
   }
@@ -514,11 +775,12 @@ public class InputControllerTest
     final FakeEngine engine = new FakeEngine();
     final InputController controller;
     int creations;
-    boolean failInitialization;
+    boolean failInitialization, setupMissing;
     Harness(Mode mode)
     {
       controller = new InputController(worker, ui, () -> {
         creations++;
+        if (setupMissing) throw new OfflineDataException(new WanxiangInstall.SetupRequired());
         if (failInitialization) throw new IllegalStateException("test initialization failure");
         return engine;
       }, snapshot -> {});

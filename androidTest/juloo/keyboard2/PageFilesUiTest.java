@@ -36,6 +36,7 @@ public final class PageFilesUiTest
     assertNotNull("Touch test must have saved its real key edit", PageKeyOverrides.load(preferences).action("zh", 0, 0, 1, false));
     context.startActivity(new Intent(context, PageSettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     waitSettings();
+    Throwable primary = null;
     try
     {
       clickText(R.string.page_export);
@@ -83,7 +84,13 @@ public final class PageFilesUiTest
       assertEquals(before, PageKeyOverrides.export(preferences));
       screenshot("layout-file-import-restored");
     }
-    finally { screenshot("layout-files-final"); device.pressBack(); }
+    catch (Exception | Error failure) { primary = failure; throw failure; }
+    finally
+    {
+      try { screenshot("layout-files-final"); }
+      catch (Error fatal) { if (primary == null) { primary = fatal; throw fatal; } }
+      finally { ProgressEvidence.cleanup(primary, () -> device.pressBack()); }
+    }
   }
   private void chooseDownloads()
   {
@@ -123,10 +130,13 @@ public final class PageFilesUiTest
     new UiScrollable(new UiSelector().scrollable(true)).scrollIntoView(new UiSelector().text(text));
     UiObject2 button = device.wait(Until.findObject(By.text(text)), 15000); assertNotNull(button); button.click();
   }
-  private void screenshot(String name) throws Exception
+  private void screenshot(String name)
+  { TestEvidence.optional(() -> captureUiEvidence(name)); }
+
+  private void captureUiEvidence(String name) throws Exception
   {
     instrumentation.waitForIdleSync(); device.waitForIdle();
-    File dir = context.getExternalFilesDir("test-results"); assertTrue(dir.isDirectory() || dir.mkdirs());
+    File dir = TestEvidence.directory(context);
     assertTrue(device.takeScreenshot(new File(dir, name + ".png")));
     device.dumpWindowHierarchy(new File(dir, name + ".xml"));
   }

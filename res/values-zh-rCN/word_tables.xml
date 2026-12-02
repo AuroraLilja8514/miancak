@@ -1,4 +1,11 @@
 <resources>
+  <string name="words_configs_title">Rime 自定义配置</string>
+  <string name="words_configs_import">导入 .custom.yaml</string>
+  <string name="words_configs_help">补丁帮助</string>
+  <string name="words_configs_reset">停用自定义配置</string>
+  <string name="words_configs_metadata">字节数：%1$d\nSHA-256：%2$s\n\n原始文件独立保留。每个文件名最多启用一个版本，选择后应用；当前和上一次恢复选择所需的文件会保留。</string>
+  <string name="words_configs_remove_confirm">移除这份未启用的自定义配置副本？文件选择器中的原文档不变。</string>
+  <string name="words_configs_profile">支持 default.custom.yaml、wanxiang.custom.yaml 和 miancak_pinyin.custom.yaml；每份最多 256 KiB，共保留最多 32 份。使用 patch 映射，支持带引号的斜杠路径及嵌套映射。依次应用 default、wanxiang、miancak_pinyin。\n\n通用设置：menu/page_size（1–10）；translator/enable_completion、enable_word_completion（true/false）；max_homophones（1–32）。default.custom.yaml 只支持候选页大小。普通翻译器另支持 enable_user_dict、contextual_suggestions（true/false），core_word_length（0–16）、max_word_length（0–32）。不学习流程始终禁用用户学习和上下文设置。普通 enable_user_dict=false 不会关闭全部 Base Lua 统计。\n\n内置 Base 支持开关 reset 下标 3–5（0/1）、7（0–3），以及 super_processor/enable_backspace_limit、enable_seg_loop、enable_tone_fallback（true/false）；均仅作用于普通流程。\n\n拼写：speller/algebra/__patch 接受列表，首项为 wanxiang_algebra:/base/全拼、小鹤双拼、自然码或微软双拼（选择的名称须带完整前缀），可再添加 wanxiang_algebra:/26jian。中英混输、英文与反查规则会一并匹配。拼写选择需要内置 Base。\n\n其他键、任意拼写规则／引用、脚本、方案、路径、标签、锚点、别名、null／删除及列表编辑操作均报错。保留组件标识、中英／字面输出、语法模型与不学习策略。上游斜杠切换不管理本应用的方案标识，请在此使用补丁。\n\n导入只保留原文，不立即启用。勾选后应用，独立编译与输入探测通过才切换。停用保留原文及词表；恢复内置词表保留已应用补丁。学习文件和布局独立保留。</string>
   <string name="words_legacy">离线切回 0.3.0 词库</string>
   <string name="words_base_choice">基础词表：%s</string>
   <string name="words_extra_choice">附加词表：%s</string>
@@ -10,7 +17,7 @@
   <string name="words_import">导入 .dict.yaml</string>
   <string name="words_help">使用说明</string>
   <string name="words_base">选择一套基础词表，也可勾选附加词表。</string>
-  <string name="words_bundled">内置雾凇基础词库</string>
+  <string name="words_bundled">内置万象 Base＋语法模型</string>
   <string name="words_extra">附加词表</string>
   <string name="words_details">详情</string>
   <string name="words_remove">移除</string>
@@ -21,5 +28,5 @@
   <string name="words_ready">已就绪。选择后需点击“应用词表”。个人学习与布局设置会保留。</string>
   <string name="words_error">未能完成本次操作：%s</string>
   <string name="words_metadata">来源文件：%1$s\n版本：%2$s\n词条数：%3$d\n字节数：%4$d\nSHA-256：%5$s\n依赖：%6$s\n\n来源与许可说明保留在原始词表文件中。导入词表不会安装它所属的输入方案。</string>
-  <string name="words_profile">内置中文数据采用固定版本的雾凇 8105＋base 纯词表。首次离线编译可能需要数十秒，请等待候选出现。离线切回 0.3.0 词库保留个人学习与活动附加表；恢复内置会重置词表选择，布局设置独立保留。\n\n请选择 UTF-8 编码的 Rime .dict.yaml 文件，可多选。依赖词表也需导入；目录引用按最后一段词表名匹配。压缩包请先解压。\n\n词条必须有文字与明确的小写无声调拼音，以 Tab 分列。支持 text/code/weight 列和 import_tables；缺省权重为 1。拼音音节用空格分开，需要时用 v 表示 ü。不支持预设 essay 词频、百分比权重、非空造词码、声调数字、辅助码规则、脚本、模型或第三方完整方案。\n\n最多 64 张表，单表 64 MiB，总计 256 MiB。同名更新需先切换离开并移除旧表。应用时单独编译新版本；失败继续使用上一套表。正在使用的表及其依赖不可删除。布局 JSON 与词表相互独立。</string>
+  <string name="words_profile">内置引擎使用固定的万象 Base v18.1.13 与离线简体语法模型。模型本体约 388 MiB，另需词表与编译产物空间；首次离线部署会编译数据，请等待候选出现。\n\n继续支持已有的 .dict.yaml 导入并保留原始文件。可将附加表加入内置 Base，或明确选择导入的基础表并使用原有数据方案。依赖词表也需导入，目录引用按最后一段词表名匹配；压缩包请先解压。\n\n导入仍要求 UTF-8 文字与明确的小写无声调拼音，以 Tab 分列。支持 text/code/weight 列和 import_tables；缺省权重为 1，音节用空格分开，需要时用 v 表示 ü。此入口不接受预设 essay 词频、百分比权重、非空造词码、声调数字、辅助规则、任意脚本、模型或 schema/custom.yaml 补丁。\n\n最多 64 张表，单表 64 MiB，总计 256 MiB。独立编译后才切换，失败保留可用选择；布局偏好、原始导入及旧学习文件仍保留。万象使用自己的学习数据库，旧拼音学习及排名不自动转换。恢复内置仅重置词表选择；0.3.0 回退词库沿用原数据方案。</string>
 </resources>

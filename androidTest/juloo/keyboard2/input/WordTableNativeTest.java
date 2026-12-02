@@ -84,6 +84,32 @@ public class WordTableNativeTest
     assertEquals(learning, store.currentPaths().user); store.remove(addon);
     store.apply(WordTableStore.BUNDLED, Collections.emptyList()); assertTrue(candidates("nihao").contains("你好"));
   }
+  @Test public void bundledWanxiangSupplementRetainsBaseCandidatesAndOriginalYaml() throws Exception
+  {
+    store.importTables(Collections.singletonList(asset("miancak_addon.dict.yaml")));
+    String addon = id("miancak_addon");
+    File original = new File(app.getFilesDir(), "rime/word-tables/tables/" + addon + "/source.dict.yaml");
+    byte[] before;
+    try (InputStream input = new FileInputStream(original)) { before = readAll(input); }
+    store.apply(WordTableStore.BUNDLED, Collections.singletonList(addon));
+    assertTrue("A supplement must retain the seven actual Base tables", candidates("nihao").contains("你好"));
+    assertTrue("Existing untoned custom YAML must remain usable", candidates("ceshi").contains("MIANCAK·附加词表"));
+    try (InputStream input = app.getAssets().open("rime/miancak-profile.json"))
+    {
+      org.json.JSONObject model = new org.json.JSONObject(new String(RimeData.read(input), StandardCharsets.UTF_8)).getJSONObject("model");
+      assertEquals(model.getLong("bytes"), new File(store.currentPaths().shared, model.getString("filename")).length());
+    }
+    try (InputStream input = new FileInputStream(original)) { assertArrayEquals(before, readAll(input)); }
+    store.apply(WordTableStore.BUNDLED, Collections.emptyList());
+    assertTrue(original.isFile());
+    assertFalse(candidates("ceshi").contains("MIANCAK·附加词表"));
+  }
+  private static byte[] readAll(InputStream input) throws IOException
+  {
+    ByteArrayOutputStream output = new ByteArrayOutputStream(); byte[] buffer = new byte[8192]; int n;
+    while ((n = input.read(buffer)) != -1) output.write(buffer, 0, n);
+    return output.toByteArray();
+  }
   @Test public void offlineLegacyFallbackRetainsSupplementAndRealLearning() throws Exception
   {
     String learned; File user = store.currentPaths().user;
@@ -111,6 +137,24 @@ public class WordTableNativeTest
     expectFailure(() -> store.importTables(Arrays.asList(asset("8105.dict.yaml"), asset("others.dict.yaml"))), "Pinyin");
     assertTrue(store.view().entries.isEmpty());
     assertEquals(0, new File(app.getFilesDir(), "rime/word-tables/tables").listFiles().length);
+    assertTrue(candidates("nihao").contains("你好"));
+  }
+  @Test public void headerMetadataIsExactAndMalformedBatchKeepsTheCatalog() throws Exception
+  {
+    store.importTables(Arrays.asList(text("metadata", "---\nname: metadata\nversion: 2026#stable # source\n...\n测试\tce shi\t1\n")));
+    WordTableStore.Entry existing = store.view().entries.get(0);
+    assertEquals("2026#stable", existing.version);
+    File user = store.currentPaths().user;
+    String slot = store.view().selection.slot;
+    expectFailure(() -> store.importTables(Arrays.asList(
+        text("valid", "---\nname: valid\n...\n有效\tyou xiao\t1\n"),
+        text("broken", "---\nname: broken\nversion: 'first' 'second'\n...\n错误\tcuo wu\t1\n"))), "quote");
+    assertEquals(1, store.view().entries.size());
+    assertEquals(existing.id, store.view().entries.get(0).id);
+    assertEquals("2026#stable", store.view().entries.get(0).version);
+    assertEquals(slot, store.view().selection.slot);
+    assertEquals(1, new File(app.getFilesDir(), "rime/word-tables/tables").listFiles().length);
+    assertEquals(user, store.currentPaths().user);
     assertTrue(candidates("nihao").contains("你好"));
   }
   @Test public void dependenciesAreRequiredCyclesRejectedAndActiveDependenciesProtected() throws Exception
@@ -170,7 +214,7 @@ public class WordTableNativeTest
     store.apply(WordTableStore.BUNDLED, Collections.emptyList());
     assertEquals(user, store.currentPaths().user); assertTrue(containsLearned(user, learned.getBytes(StandardCharsets.UTF_8), false));
   }
-  private boolean containsLearned(File file, byte[] needle, boolean inDatabase) throws Exception
+  static boolean containsLearned(File file, byte[] needle, boolean inDatabase) throws Exception
   {
     boolean database = inDatabase || file.getName().contains(".userdb");
     if (file.isDirectory())

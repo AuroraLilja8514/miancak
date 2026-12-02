@@ -1,5 +1,7 @@
 # Development Workflow
 
+Current application/test minSdk is 33 (Android 13); active runtime acceptance targets API 35 (Android 15). Historical API 23 results remain scoped to their original inputs. Current required gate names are checked against the expanded workflow, including any later integrated jobs. See [ANDROID_SUPPORT.md](ANDROID_SUPPORT.md).
+
 MIANCAK is developed as a public fork with a small, reviewable history. The workflow is optimized for one maintainer plus AI-assisted contributors without turning the repository into an unstructured scratchpad.
 
 The normal path is:
@@ -125,7 +127,7 @@ Their behavior and security policy are documented in [CI.md](CI.md).
 
 The job names are intentionally stable because GitHub branch protection/rulesets may depend on them. Renaming one is a repository-governance change, not cosmetic cleanup.
 
-The implemented `interaction-tests (23)` and `interaction-tests (35)` checks validate the native runtime, Android policies, actual IME touches/editor lifecycles and process restart. Four `first-install` jobs additionally drive normal Android enablement/selection from clean images. Native compilation and APK inspection run in `build-debug` and `build-release` in parallel. Require all applicable build, interaction and first-install checks before merging input changes.
+The active `interaction-tests (35)` check validates the native runtime, Android policies, actual IME touches/editor lifecycles and process restart. Two API 35 `first-install` jobs additionally drive normal Android enablement/selection from clean images. Native compilation and APK inspection run in `build-debug` and `build-release` in parallel. Require all applicable build, interaction and first-install checks before merging input changes. The `generated` job checks the complete workflow/gate-name contract and generated release helpers; release provenance checks reject unknown or missing jobs instead of accepting a matching count.
 
 PR workflows must not receive release-signing secrets. Do not use `pull_request_target` for build/test workflows that execute PR-controlled code.
 
@@ -188,8 +190,8 @@ Do not silently vendor binaries, schemas, dictionaries, models, or generated nat
 
 ## Release work
 
-CI delivers short-lived installable debug APKs and minified unsigned release APKs; logs/screenshots and test reports accompany them.
+CI delivers short-lived installable debug APKs and minified unsigned release APKs, with typed public test summaries. Device logs and screenshots stay local under the [public evidence policy](PUBLIC_TEST_EVIDENCE.md).
 
-Stable signing identity and key custody move forward to P0; see [SIGNING_PLAN.md](SIGNING_PLAN.md). Start with a maintainer-held key, verified unsigned CI artifacts and local signing. Do not expose the production key to Gradle/project code or PR workflows. The maintainer-provided public certificate has been verified and [registered](signing/README.md); the actual [credential proof](SIGNING_CREDENTIAL_VALIDATION.md) passed on master on 2026-10-31 after the maintainer explicitly disabled approval. The isolated proof runs only for trusted master signing-configuration changes or explicit master dispatch; backup recovery and actual signed-APK/upgrade acceptance remain pending. Protected signing automation, GitHub Releases, store publishing and F-Droid-specific automation are separate follow-ups. Any later signing automation must use explicitly protected environments, approved trusted refs and artifact provenance checks, isolated from pull-request-controlled code.
+Formal delivery now follows [RELEASING.md](RELEASING.md); v0.3.2 was formally released on 2026-11-16. Ordinary CI remains separate from signing and publication. Do not expose the production key to Gradle/project code or PR workflows; keep trusted refs, exact artifact provenance and isolated signing. Independent backup recovery, ARM-device execution and genuine two-version formal upgrade acceptance remain open. Historical P0 planning is retained in [SIGNING_PLAN.md](SIGNING_PLAN.md); store publishing and F-Droid automation are separate follow-ups.
 
-C6 adds `build-upgrade-baseline` and `upgrade-tests (23/35)` as applicable APK acceptance gates. These tests use local ephemeral signing only; they receive no release credentials.
+C6 adds `build-upgrade-baseline` and `upgrade-tests (35)` as applicable APK acceptance gates. These tests use local ephemeral signing only; they receive no release credentials.

@@ -174,7 +174,7 @@ public class Keyboard2 extends InputMethodService
     _inputController = new InputController(_rimeWorker, runnable -> _handler.post(runnable),
         () -> WordTableRuntime.createEngine(Keyboard2.this), this::input_snapshot_changed);
     WordTableRuntime.register(_inputController);
-    _keyeventhandler.set_semantic_adapter(new SemanticKeyAdapter(_inputController, this::sync_editor_selection));
+    _keyeventhandler.set_semantic_adapter(new SemanticKeyAdapter(_inputController, this::sync_editor_selection, () -> select_page("en")));
     KeyValue.Stateful._handler = recvr;
     _config.handler = _keyeventhandler;
     prefs.registerOnSharedPreferenceChangeListener(this);
@@ -653,7 +653,7 @@ public class Keyboard2 extends InputMethodService
     if (!_pages.enabled.contains(id) || PageConfig.mode(id) == InputRouter.Mode.CHINESE && !_editorAllowsEngine) return;
     final String target = id;
     final long request = ++_pageRequest;
-    boolean accepted = _inputController.setLanguage(PageConfig.mode(target), () -> {
+    Runnable applied = () -> {
         if (request != _pageRequest) return;
         if (!_pages.enabled.contains(target)) { select_page("zh"); return; }
         boolean sameGeometry = PageConfig.isText(_page.active());
@@ -666,7 +666,10 @@ public class Keyboard2 extends InputMethodService
           _preferredLayout = target;
           DirectBootAwarePreferences.get_shared_preferences(this).edit().putString("pages_last_text", target).apply();
         }
-      });
+      };
+    boolean accepted = PageConfig.isText(target)
+        ? _inputController.setLanguage(PageConfig.mode(target), applied)
+        : _inputController.openAuxiliaryPage(applied);
     if (!accepted && _pageRequest == request) _pageRequest--;
   }
 

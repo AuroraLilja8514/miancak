@@ -7,14 +7,11 @@ if [ "${MIANCAK_TIMEOUT_SCRIPT:-}" != "$MIANCAK_ENTRY" ]; then
 fi
 source "$(dirname -- "$MIANCAK_ENTRY")/adb_timeout.sh"
 set -euo pipefail
+verify_test_target word-pack
 mkdir -p test-results/device
 collect() {
   local status=$?
   stop_progress
-  echo MIANCAK_WORD_PACK_REPORT_BEGIN
-  adb exec-out run-as org.miancak.keyboard.debug cat files/test-results/word-pack-quality.json || true
-  echo
-  echo MIANCAK_WORD_PACK_REPORT_END
   adb logcat -b all -d > test-results/logcat.txt || true
   if adb exec-out run-as org.miancak.keyboard.debug tar -C files/test-results -cf - . > test-results/evidence.tar; then
     python3 - <<'PY'
@@ -37,6 +34,8 @@ actual_api="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
 [[ "$actual_api" == "$MIANCAK_TEST_API" ]]
 adb shell svc wifi disable
 adb shell svc data disable
+stage_wanxiang_test_assets artifacts/app-debug.apk
+install_wanxiang_test_assets
 adb shell am instrument -w -e class juloo.keyboard2.input.WordPackQualityTest org.miancak.keyboard.debug.test/androidx.test.runner.AndroidJUnitRunner | tee test-results/quality.log
 ! grep -Eq 'FAILURES|INSTRUMENTATION_FAILED|Process crashed|shortMsg=' test-results/quality.log
 grep -Eq 'OK \(' test-results/quality.log

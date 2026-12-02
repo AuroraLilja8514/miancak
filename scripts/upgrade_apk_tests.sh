@@ -7,12 +7,13 @@ if [ "${MIANCAK_TIMEOUT_SCRIPT:-}" != "$MIANCAK_ENTRY" ]; then
 fi
 source "$(dirname -- "$MIANCAK_ENTRY")/adb_timeout.sh"
 set -euo pipefail
+verify_test_target upgrade
 mkdir -p test-results upgrade-signed
 collect() {
   stop_progress
-  adb devices -l > test-results/adb-devices.txt || true
   timeout --foreground 15s adb logcat -d > test-results/logcat.txt || true
   timeout --foreground 15s adb pull /sdcard/Android/data/org.miancak.keyboard.debug/files/test-results test-results/device || true
+  collect_verified_private_ui_evidence upgrade
 }
 trap collect EXIT
 start_progress
@@ -61,19 +62,15 @@ adb install --no-incremental -r upgrade-signed/app-debug.apk
 # Observe retention before a new instrumentation can stop/rebind the IME.
 record_ime_state after-install
 cmp test-results/default-ime-before-install.txt test-results/default-ime-after-install.txt
+stage_wanxiang_test_assets artifacts/app-debug.apk
+install_wanxiang_test_assets
 run_phase verify
 adb shell am start -n org.miancak.keyboard.debug/juloo.keyboard2.LauncherActivity
 adb shell ime set org.miancak.keyboard.debug/juloo.keyboard2.Keyboard2
 adb shell input keyevent KEYCODE_HOME
 record_ime_state before-reboot
 echo 'Rebooting the guest after verified APK replacement'
-timeout --foreground 30s adb reboot
-timeout --foreground 90s adb wait-for-device
-for attempt in $(seq 1 60); do
-  if [[ "$(timeout --foreground 5s adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
-  sleep 1
-done
-test "$(timeout --foreground 5s adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+reboot_verified_test_target
 adb shell input keyevent KEYCODE_WAKEUP
 if adb shell wm help 2>&1 | grep -q dismiss-keyguard; then
   adb shell wm dismiss-keyguard

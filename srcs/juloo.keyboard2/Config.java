@@ -320,7 +320,7 @@ public final class Config
 
   final boolean get_split_layout()
   {
-    switch (_prefs.getString("split_layout", "wide"))
+    switch (_prefs.getString("split_layout", "never"))
     {
       case "wide": return wide_screen;
       case "landscape": return orientation_landscape;
@@ -350,6 +350,8 @@ public final class Config
 
   public static interface IKeyEventHandler
   {
+    /** A completed user latch/lock action, never a provisional touch or fake pointer. */
+    default void modifier_activated(KeyValue key, Pointers.Modifiers mods) {}
     public void key_down(KeyValue value, boolean is_swipe);
     public void key_up(KeyValue value, Pointers.Modifiers mods);
     public void mods_changed(Pointers.Modifiers mods);

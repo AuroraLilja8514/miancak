@@ -50,6 +50,7 @@ public final class InputController implements AutoCloseable
   private volatile boolean closed;
   private volatile boolean maintenance;
   private boolean externalHold;
+  private int pendingCompositionText; // UI-owned, reset at each editor generation.
   private volatile InputSnapshot snapshot = new InputSnapshot(0, 0, Mode.ENGLISH, false, EngineResult.EMPTY, "");
 
   // Worker-confined state. Never derive this from the possibly older UI snapshot.
@@ -58,6 +59,7 @@ public final class InputController implements AutoCloseable
   private EngineResult state = EngineResult.EMPTY;
   private Mode mode = Mode.ENGLISH;
   private long workerRevision;
+  private long firstSelectableRevision;
 
   public InputController(Executor worker, Executor ui, EngineFactory factory, Listener listener)
   {
@@ -69,6 +71,8 @@ public final class InputController implements AutoCloseable
 
   public InputSnapshot snapshot() { return snapshot; }
   public boolean hasPendingRequests() { return maintenance || pending.get() != 0; }
+  public boolean hasCompositionWork()
+  { checkUi(); return snapshot.engine.composing || pendingCompositionText != 0; }
 
   /** A newly created IME waits for an already-running vocabulary transaction. */
   public void holdForExternalUpdate()
@@ -86,6 +90,7 @@ public final class InputController implements AutoCloseable
     if (closed) return;
     Handle handle = new Handle(generation.incrementAndGet(), Objects.requireNonNull(editor), engineAllowed, learning);
     active = handle;
+    pendingCompositionText = 0;
     Mode initial = engineAllowed ? initialMode : Mode.ENGLISH;
     snapshot = new InputSnapshot(handle.generation, revisions.incrementAndGet(), initial,
         engineAllowed, EngineResult.EMPTY, "", initial == Mode.CHINESE && !maintenance);
@@ -122,15 +127,23 @@ public final class InputController implements AutoCloseable
     {
       List<Edit> edits = directEdits(InputRouter.route(current.mode, false, action));
       deliver(handle, new InputSnapshot(handle.generation, revisions.incrementAndGet(), current.mode,
-            handle.allowed, current.engine, current.error), edits, null);
+            handle.allowed, current.engine, current.error, false, current.retainedData), edits, null);
       return;
     }
-    queue(handle, edits -> executeAction(handle, action, edits), null);
+    queue(handle, edits -> executeAction(handle, action, edits), null,
+        action.type == SemanticAction.Type.ENGINE_TEXT && !action.text.isEmpty());
   }
 
   /** Explicit profile selection is idempotent; callback runs after successful
    * confirmation and editor delivery, and is rejected with an old editor. */
   public boolean setLanguage(Mode target, Runnable applied)
+  { return selectMode(target, false, applied); }
+
+  /** Literal auxiliary pages confirm composition, unlike explicit English/Shift. */
+  public boolean openAuxiliaryPage(Runnable applied)
+  { return selectMode(Mode.ENGLISH, true, applied); }
+
+  private boolean selectMode(Mode target, boolean auxiliary, Runnable applied)
   {
     checkUi();
     Handle handle = active;
@@ -141,13 +154,17 @@ public final class InputController implements AutoCloseable
       return true;
     }
     SemanticAction action = target == Mode.CHINESE ? SemanticAction.SET_CHINESE : SemanticAction.SET_ENGLISH;
-    queue(handle, edits -> executeAction(handle, action, edits), applied);
+    queue(handle, edits -> executePlan(handle, auxiliary
+          ? InputRouter.auxiliaryPage(mode, state.composing)
+          : InputRouter.route(mode, state.composing, action), edits), applied);
     return true;
   }
 
   private void executeAction(Handle handle, SemanticAction action, List<Edit> edits) throws Exception
+  { executePlan(handle, InputRouter.route(mode, state.composing, action), edits); }
+
+  private void executePlan(Handle handle, InputRouter.Plan plan, List<Edit> edits) throws Exception
   {
-      InputRouter.Plan plan = InputRouter.route(mode, state.composing, action);
       if (plan.resultingMode == Mode.CHINESE && mode != Mode.CHINESE)
       {
         if (!handle.allowed) return;
@@ -162,21 +179,29 @@ public final class InputController implements AutoCloseable
           case ENGINE_SPACE: accept(getEngine(handle).space(), edits, false); break;
           case ENGINE_BACKSPACE: accept(getEngine(handle).backspace(), edits, false); break;
           case CONFIRM_COMPOSITION: accept(getEngine(handle).confirm(), edits, true); break;
+          case RELEASE_TO_ENGLISH: accept(getEngine(handle).releaseToEnglish(), edits, true); break;
           default: throw new AssertionError(op.type);
         }
       mode = plan.resultingMode;
   }
 
   public void select(InputSnapshot displayed, int index)
+  { select(displayed, index, null); }
+
+  /** Notify the view only when this selection reaches its current editor. */
+  public void select(InputSnapshot displayed, int index, Runnable applied)
   {
     checkUi();
     Handle handle = active;
-    if (maintenance || !current(handle) || displayed.generation != handle.generation) return;
+    if (maintenance || !current(handle) || displayed != snapshot || !displayed.engine.composing
+        || index < 0 || index >= displayed.engine.candidates.size()) return;
+    boolean[] selected = {false};
     queue(handle, edits -> {
-      if (displayed.revision != workerRevision || !state.composing
-          || index < 0 || index >= state.candidates.size()) return;
+      if (displayed.revision < firstSelectableRevision || displayed.revision > workerRevision
+          || !state.composing || index >= state.candidates.size()) return;
       accept(getEngine(handle).select(index), edits, false);
-    }, null);
+      selected[0] = true;
+    }, applied == null ? null : () -> { if (selected[0]) applied.run(); });
   }
 
   public void page(InputSnapshot displayed, boolean backward)
@@ -201,7 +226,7 @@ public final class InputController implements AutoCloseable
     queue(handle, edits -> {
       if (displayed.revision != workerRevision || !state.composing || state.lastPage) return;
       state = getEngine(handle).candidates(Math.addExact(state.candidates.size(), 40));
-    }, null);
+    }, null, false, true);
   }
 
   public void cancelComposition()
@@ -265,8 +290,9 @@ public final class InputController implements AutoCloseable
       catch (Exception | LinkageError failed) { error = message(failed); }
       final String confirmationError = error;
       workerRevision = revisions.incrementAndGet();
+      firstSelectableRevision = workerRevision;
       InputSnapshot result = new InputSnapshot(before == null ? generation.get() : before.generation,
-          workerRevision, mode, before != null && before.allowed, state, error);
+          workerRevision, mode, before != null && before.allowed, state, error, false, retainedData());
       ui.execute(() -> {
         boolean wasCurrent = current(before);
         if (wasCurrent) deliver(before, result, edits, null);
@@ -309,6 +335,7 @@ public final class InputController implements AutoCloseable
     if (closed) return;
     generation.incrementAndGet();
     active = null;
+    pendingCompositionText = 0;
     snapshot = new InputSnapshot(generation.get(), revisions.incrementAndGet(), snapshot.mode,
         false, EngineResult.EMPTY, "");
     listener.changed(snapshot);
@@ -348,6 +375,9 @@ public final class InputController implements AutoCloseable
     return engine;
   }
 
+  private boolean retainedData()
+  { return mode == Mode.CHINESE && engine != null && engine.usesRetainedData(); }
+
   private void accept(EngineResult result, List<Edit> edits, boolean confirming)
   {
     state = Objects.requireNonNull(result);
@@ -357,24 +387,43 @@ public final class InputController implements AutoCloseable
   }
 
   private void queue(Handle handle, Work work, Runnable after)
+  { queue(handle, work, after, false); }
+
+  private void queue(Handle handle, Work work, Runnable after, boolean compositionText)
+  { queue(handle, work, after, compositionText, false); }
+
+  private void queue(Handle handle, Work work, Runnable after, boolean compositionText, boolean extendingCandidates)
   {
+    if (compositionText) pendingCompositionText++;
     pending.incrementAndGet();
     worker.execute(() -> {
       if (!current(handle))
       {
-        ui.execute(() -> pending.decrementAndGet());
+        ui.execute(() -> {
+          pending.decrementAndGet();
+          if (compositionText && current(handle)) pendingCompositionText--;
+        });
         return;
       }
       List<Edit> edits = new ArrayList<>();
       String error = "";
+      EngineResult before = state;
       try { work.run(edits); }
-      catch (Exception | LinkageError ex) { error = "Chinese input is unavailable. Tap the language button to retry."; }
+      catch (Exception | LinkageError ex)
+      { error = ex instanceof OfflineDataException ? ex.getMessage() : "Chinese input is unavailable. Tap the language button to retry."; }
       workerRevision = revisions.incrementAndGet();
+      // A tap on the still displayed row can wait behind an append-only load.
+      // Every other operation invalidates the old ranks, even if text looks identical.
+      if (!extendingCandidates || !error.isEmpty() || !state.extendsCandidatePrefix(before))
+        firstSelectableRevision = workerRevision;
       InputSnapshot result = new InputSnapshot(handle.generation, workerRevision, mode,
-          handle.allowed, state, error);
+          handle.allowed, state, error, false, retainedData());
       ui.execute(() -> {
         try { deliver(handle, result, edits, after); }
-        finally { pending.decrementAndGet(); }
+        finally {
+          pending.decrementAndGet();
+          if (compositionText && current(handle)) pendingCompositionText--;
+        }
       });
     });
   }
