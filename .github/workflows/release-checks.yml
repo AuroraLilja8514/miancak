@@ -26,11 +26,13 @@ jobs:
           JDK_JAVA_OPTIONS: ''
         run: |
           python tools/release/generate_workflow.py --check
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0"
           python tools/release/test_release.py --integration
+          PYTHONPATH=scripts:tools/release python -m unittest discover -s tools/release
   rehearsal-input:
     name: prepare a disposable-key copy of the actual APK
     needs: release-contract
-    # Android UI acceptance moved off GitHub; retain the contract test above.
+    # Android UI acceptance moved off GitHub.
     if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -65,7 +67,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [23, 35]
+        api: [35]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -82,11 +84,14 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Exercise the exact release test driver without the formal key
+        id: device-tests
+        env:
+          MIANCAK_TEST_DISPOSABLE_GUEST: "true"
         uses: reactivecircus/android-emulator-runner@b530d96654c385303d652368551fb075bc2f0b6b # v2.35.0
         with:
           api-level: 35
           system-image-api-level: ${{ matrix.api }}
-          emulator-build: ${{ matrix.api == 23 && '13823996' || '16428233' }}
+          emulator-build: '16428233'
           arch: x86_64
           target: google_apis
           avd-name: miancak-release-rehearsal-${{ matrix.api }}
@@ -94,11 +99,18 @@ jobs:
           disable-animations: true
           pre-emulator-launch-script: sed -i 's/^hw.keyboard=.*/hw.keyboard=no/' "$HOME/.android/avd/miancak-release-rehearsal-${{ matrix.api }}.avd/config.ini"
           emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-back none
-          script: python tools/release/rehearsal.py device --folder rehearsal --api ${{ matrix.api }} --timeout-seconds 1200
-      - name: Preserve rehearsal evidence with its disposable-key scope
+          script: python3 scripts/public_test_evidence.py run --scenario release -- python tools/release/rehearsal.py device --folder rehearsal --api ${{ matrix.api }} --timeout-seconds 1200
+      - name: Stage typed public device evidence
         if: always()
+        id: public-evidence
+        timeout-minutes: 2
+        run: python3 scripts/public_test_evidence.py stage --scenario release --outcome '${{ steps.device-tests.outcome }}' --source '${{ github.sha }}' --api '${{ matrix.api }}'
+      - name: Preserve rehearsal evidence with its disposable-key scope
+        if: ${{ always() && steps.public-evidence.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: disposable-release-evidence-${{ matrix.api }}-${{ github.sha }}
-          path: test-results/release/
+          path: |
+            public-test-results/summary.json
+            public-test-results/heartbeat.jsonl
           retention-days: 7

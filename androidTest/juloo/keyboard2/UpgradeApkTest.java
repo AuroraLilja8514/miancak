@@ -48,6 +48,7 @@ public final class UpgradeApkTest
     device = UiDevice.getInstance(instrumentation); device.wakeUp(); device.setOrientationNatural();
     String phase = InstrumentationRegistry.getArguments().getString("upgradePhase", "verify");
     assertEquals(phase.equals("prepare") ? 3 : BuildConfig.VERSION_CODE, context.getPackageManager().getPackageInfo(pkg, 0).versionCode);
+    Throwable primary = null;
     try
     {
       if (phase.equals("prepare"))
@@ -57,11 +58,30 @@ public final class UpgradeApkTest
             .putBoolean("need_migration", false).putBoolean("miancak_chinese", true)
             .putString("physical_keyboard_behavior", "show").putString("number_row", "no_number_row")
             .putBoolean("lock_double_tap", false).commit();
+        assertFalse(canonical().contains("split_layout"));
+        // Inflate the real old Settings screen rather than pretending that a
+        // saved old default proves the user actively chose it.
+        SettingsActivity oldSettings = (SettingsActivity)instrumentation.startActivitySync(
+            new Intent().setClassName(pkg, "juloo.keyboard2.SettingsActivity")
+              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try
+        {
+          instrumentation.runOnMainSync(() -> assertEquals("wide",
+              ((android.preference.ListPreference)oldSettings.findPreference("split_layout")).getValue()));
+          assertEquals("wide", canonical().getString("split_layout", ""));
+          assertFalse(canonical().getBoolean("extra_key_superscript", true));
+          assertFalse(canonical().getBoolean("extra_key_subscript", true));
+        }
+        finally { instrumentation.runOnMainSync(oldSettings::finish); instrumentation.waitForIdleSync(); }
       }
       else
       {
         assertEquals("baseline-0.3.0", canonical().getString("upgrade_marker", ""));
         assertFalse(canonical().getBoolean("lock_double_tap", true));
+        assertEquals("Old automatically saved split policy must survive replacement/reboot",
+            "wide", canonical().getString("split_layout", ""));
+        assertFalse(canonical().getBoolean("extra_key_superscript", true));
+        assertFalse(canonical().getBoolean("extra_key_subscript", true));
         byte[] bytes = new byte[4];
         try (FileInputStream input = new FileInputStream(marker())) { assertEquals(4, input.read(bytes)); }
         assertEquals("kept", new String(bytes, StandardCharsets.UTF_8));
@@ -117,7 +137,13 @@ public final class UpgradeApkTest
         assertEquals(":literal:'保留'", PageKeyOverrides.load(canonical()).action("zh", 0, 0, 1, false));
       }
     }
-    finally { screenshot("upgrade-" + phase + "-final"); device.unfreezeRotation(); }
+    catch (Exception | Error failure) { primary = failure; throw failure; }
+    finally
+    {
+      try { screenshot("upgrade-" + phase + "-final"); }
+      catch (Error fatal) { if (primary == null) { primary = fatal; throw fatal; } }
+      finally { ProgressEvidence.cleanup(primary, device::unfreezeRotation); }
+    }
   }
   private String readLearnedText() throws Exception
   {
@@ -185,7 +211,7 @@ public final class UpgradeApkTest
   }
   private void learningReport(String phase, String learned) throws Exception
   {
-    File directory = context.getExternalFilesDir("test-results"); assertTrue(directory.isDirectory() || directory.mkdirs());
+    File directory = TestEvidence.directory(context);
     org.json.JSONObject report = new org.json.JSONObject().put("phase", phase).put("learnedText", learned)
       .put("persistedEntryObserved", true).put("checkedBeforeOpeningUpdatedIme", !phase.equals("prepare"));
     try (FileOutputStream out = new FileOutputStream(new File(directory, "upgrade-learning-" + phase + ".json")))
@@ -329,10 +355,13 @@ public final class UpgradeApkTest
     }
     throw new AssertionError(letter);
   }
-  private void screenshot(String name) throws Exception
+  private void screenshot(String name)
+  { TestEvidence.optional(() -> captureUiEvidence(name)); }
+
+  private void captureUiEvidence(String name) throws Exception
   {
     instrumentation.waitForIdleSync(); device.waitForIdle();
-    File dir = context.getExternalFilesDir("test-results"); assertTrue(dir.isDirectory() || dir.mkdirs());
+    File dir = TestEvidence.directory(context);
     assertTrue(device.takeScreenshot(new File(dir, name + ".png")));
     device.dumpWindowHierarchy(new File(dir, name + ".xml"));
     for (String service : new String[] {"window", "input_method"})

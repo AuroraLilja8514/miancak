@@ -1,10 +1,14 @@
 > 当前 R0–R5 的实际布局／Fn／符号／编辑器结果见 [FN_REPAIR_PROGRESS.md](FN_REPAIR_PROGRESS.md)。R6／R7 应用检查点的 18 项验收与原始证据见 [R7_APK_ACCEPTANCE.md](R7_APK_ACCEPTANCE.md)；新增原始轨迹组件及最终诊断驱动由 PR 最新 CI 复核。下文保留旧版本证据；任意 Fn 目标和辅助面板重复整行入口已废弃。模拟器固定构建与连续重启门禁见 [EMULATOR_ENVIRONMENT.md](EMULATOR_ENVIRONMENT.md)。
 
+N4 当前源码的 `LauncherIdentityTest` 在已准备的 interaction 客体检查实际 URLSpan 外发目标及中英／回退布局，不打开浏览器、不提交问题、不参与首装设置。源码／回退清单、执行边界和仍待完成的 API 35 页面走查见 [PROJECT_IDENTITY.md](PROJECT_IDENTITY.md)。
+
+当前开发版的 [Android 15 私有验收步骤](ANDROID_ACCEPTANCE_RUNBOOK.md)区分两个全新安装场景、准备态交互和递增版本的离线覆装回归。设备结果仍待实际运行。
+
 All maintained execution scripts accept `--timeout-seconds N` or `MIANCAK_SCRIPT_TIMEOUT_SECONDS` (default one hour). Nested calls share the remaining budget, ADB stages have shorter limits, and timeout returns 124. See [SCRIPT_TIMEOUTS.md](SCRIPT_TIMEOUTS.md) for cancellation and subprocess-cleanup checks.
 
 # APK Testing
 
-The initial offline Chinese-input implementation follows `INTERACTION_CONTRACT.md`. CI artifacts contain unit XML reports, emulator logs/screenshots and scoped native latency measurements. Device images run on independent GitHub-hosted runners; no user environment is required.
+The initial offline Chinese-input implementation follows `INTERACTION_CONTRACT.md`. CI artifacts contain unit XML reports and typed device summaries with scoped numeric native measurements. Raw emulator logs/screenshots remain local under the [public evidence policy](PUBLIC_TEST_EVIDENCE.md). Device images run on independent GitHub-hosted runners; no user environment is required.
 
 ## Verification layers
 
@@ -18,7 +22,7 @@ The initial offline Chinese-input implementation follows `INTERACTION_CONTRACT.m
 | Actual IME | Physical taps/swipes, exact punctuation/digits, Shift latch/lock, direct English, candidate touch/paging, composing Space/Backspace, multiline Enter, field/cursor changes, theme/view recreation, rotation, protected fields and WebView | Emulator instrumentation |
 | Process restart | Force-stop then reopen the IME and compose again without reinstalling | Emulator instrumentation |
 
-The instrumented matrix targets API 23 and API 35, x86_64. Each run disables Android guest Wi-Fi/mobile data before testing. Native tests run before UI tests so their isolated initialization/error/learning results do not share a live IME session.
+Current source requires API 33 or newer; the active instrumented matrix targets API 35, x86_64. Historical API 23 results below remain dated evidence for their original APKs and do not certify new bytes. See [ANDROID_SUPPORT.md](ANDROID_SUPPORT.md). Each run disables Android guest Wi-Fi/mobile data before testing. Native tests run before UI tests so their isolated initialization/error/learning results do not share a live IME session.
 
 ## First-install implementation and acceptance
 
@@ -26,9 +30,13 @@ The existing `ImeInteractionTest` initializes preferences, explicitly selects MI
 
 The maintainer reported that Chinese punctuation became accessible after changing the layout. The matching settings-first path has been corrected: SettingsActivity uses the IME's preference store and MIANCAK initializer before inflating preferences. API 24+ settings use device-protected storage directly, so a stale credential-protected settings copy no longer overwrites an IME-first default. Earlier prepared-state migration coverage did not establish this behavior.
 
-`FirstInstallTest` now drives the shipped launcher/settings, Android's enable toggle and input-method picker, and the shipped try-here editor. It checks default-layout UI, actual Chinese/ASCII text, punctuation, default double-tap lock and a later settings visit, then repeats after force-stop/reopen. It never writes app preferences or uses shell IME selection; it only reads rendered geometry after the keyboard appears. `first_install_tests.sh` refuses a guest that already contains the app and records the delivered APK hash. Four independent fresh-image jobs cover both entry orders on API 23/API 35. C1 and the Chinese-keymap implementation passed all four fresh routes in [run 40076668894](https://github.com/AuroraLilja8514/miancak/actions/runs/40076668894). Chinese locale, reboot and version upgrades have separate C6 gates below.
+`FirstInstallTest` drives the shipped launcher/settings, Android's enable toggle and input-method picker, and the shipped try-here editor. Checks cover default layout, punctuation, double-tap lock and the exact editor text from the partial-selection Shift handoff in clean-install, reopen and reboot phases. The test uses ordinary UI actions for preferences and IME selection. `first_install_tests.sh` refuses a guest that already contains the app and records the delivered APK hash. Two current fresh-image jobs cover both entry orders on API 35. The [Wanxiang acceptance plan](WANXIANG_ACCEPTANCE.md) describes the pending exact-build runs and the separate bundled-to-split debug upgrade fixture. Historically, C1 and the Chinese-keymap implementation passed all four fresh routes in [run 40076668894](https://github.com/AuroraLilja8514/miancak/actions/runs/40076668894). Chinese locale, reboot and version upgrades have separate C6 gates below.
 
 C1 enables double-tap Shift for new installations and adds the language-switch corner. The APK interaction scenario checks punctuation/Shift pairs, quotation marks, `xi` + separator + `an` yielding “西安” without an early commit, and Shift-northeast language switching. C2 adds measured compact candidates, same-height expansion, expanded engine paging/selection and Back collapse. `CandidatePresentationTest` measures real Android TextViews at narrow/wide widths and 1.8 font scale, including overlong text and fixed-height expansion. Passing results for these additions must be recorded separately from the earlier MVP run.
+
+The prepared Android interaction scenario scrolls to candidate rank 80 in portrait and after rotation, then checks the exact text in the receiving editor. A partial selection keeps the remaining choices open and leaves the receiver unchanged. Dismiss the panel explicitly to use Shift and verify `你好shijie`. Switching fields with the panel open discards the old list. The component test sends down and up events around a verified append and checks that a changed candidate mapping instead cancels the touch. For PR #37, keep the original `上转逆` assertion. The prepared scenario also holds a single anticircle past the normal repeat deadline and expects an empty receiver before release and exactly `逆` afterward. The component controls preserve ordinary center and directional repeat. These cases still need execution on Android 15+.
+
+The prepared interaction guest also runs `SettingsRowPresentationTest`. It opens the shipped Settings activity, binds same-level framework rows at 300 and 640 dp, checks title wrapping and leading insets, and exercises the integer and decimal slider dialogs. Moving the control changes its preview, and Cancel must preserve the saved value and row summary. First-install routes stay separate. On an authorized API 35+ target, confirm real portrait and landscape behavior at default and enlarged font scales in English and Simplified Chinese, including actual Apply, Cancel, reopen and scrolling. Instrumentation assembly alone leaves these checks pending. Device evidence stays within the existing typed wrapper.
 
 The following remains the complete acceptance target; implementation/results must distinguish each covered phase from outstanding work:
 
@@ -43,7 +51,7 @@ The following remains the complete acceptance target; implementation/results mus
 | Upgrade, separately | For U0, use a signing-compatible upgrade to preserve then-supported system/main/custom choices, lock settings and user data. For U3's explicit retirement, verify old built-in/system IDs migrate to MIANCAK QWERTY with a notice and retained selection record, valid independent custom configurations remain usable, and learning data is preserved. |
 | Help and accessibility | Follow shipped enablement, gesture/page and reset instructions; verify Chinese text, fallback language, displayed key labels and accessibility descriptions agree with actual actions. |
 
-Cover both entry orders on API 23 and API 35 with Chinese/English system locales; these versions exercise the inherited single-store and protected-storage paths. Add narrow/wide, portrait/landscape and larger-font cases for candidate fitting. Keep prepared-layout native/interaction tests as complementary coverage, not a substitute. Use an independent UI driver where needed so this suite does not initialize or rewrite the application's internal state.
+Cover both entry orders on API 35 with Chinese/English system locales and protected-storage preservation. API 33 is an installation floor, not a requested runtime profile. Add narrow/wide, portrait/landscape and larger-font cases for candidate fitting. Keep prepared-layout native/interaction tests as complementary coverage, not a substitute. Use an independent UI driver where needed so this suite does not initialize or rewrite the application's internal state.
 
 Collect screenshots at enablement, first keyboard, actual committed text, candidate expansion and post-restart, together with step assertions and logs. Record environmental automation failures separately from product failures. ARM APK inspection and physical-device runtime acceptance remain different evidence; physical-device runtime acceptance remains unperformed.
 
@@ -70,7 +78,7 @@ python3 scripts/check_native_apk.py build/outputs/apk/debug/*.apk
 python3 scripts/check_native_apk.py build/outputs/apk/release/*.apk --release
 ```
 
-For an already running emulator, put the APKs at `artifacts/app-debug.apk` and `artifacts/app-debug-androidTest.apk`, then run `bash scripts/emulator_tests.sh`. It runs native, touch/lifecycle and process-restart phases, fails on instrumentation errors, and collects device screenshots, logs and metrics under `test-results/`.
+For a newly created wiped dedicated `miancak-interactions` emulator, put the APKs at `artifacts/app-debug.apk` and `artifacts/app-debug-androidTest.apk`, attest `MIANCAK_TEST_DISPOSABLE_GUEST=true`, then run `python3 scripts/public_test_evidence.py run --scenario interaction -- bash scripts/emulator_tests.sh`. The driver refuses unrelated or pre-existing application installs before collection or mutation. It runs native, touch/lifecycle and process-restart phases, fails on instrumentation errors, and collects local screenshots, logs and metrics under `test-results/`. Only the separate allowlist exporter produces public evidence.
 
 The editor fixture is debug-only and not exported. It is absent from release APKs. Existing inherited suggestion/autocorrect/automatic-capitalisation preferences are not offered by the MVP: English is direct, while manual Shift remains supported. The U0 initializer preserves then-supported layouts/settings and assigns MIANCAK QWERTY on a fresh installation; the new first-install suite checks both entry orders. C3 deliberately retires other built-in main layouts through a separate migration; removed built-ins do not remain available.
 
@@ -102,7 +110,7 @@ Runtime-open cost includes native initialization/maintenance in this test sequen
 
 ## Measurement limits
 
-`native-metrics.json` reports the measured deployment verification/runtime-open cost, warm JNI composition-and-confirmation p50/p95 and test-process PSS. Those are debug/emulator observations, not physical-device touch-to-editor performance or production memory guarantees. The full UI scenario duration is also recorded, including deliberate test waits/gestures. CI logs record actual APK/dictionary bytes; the emulator report records allocated Rime-directory KiB after testing, including compiled data and test learning. These are not a production user-data size guarantee. No physical-device benchmark, release signing or store publication is claimed.
+`native-metrics.json` reports the measured deployment verification/runtime-open cost, warm JNI composition-and-confirmation p50/p95 and test-process PSS. Those are debug/emulator observations, not physical-device touch-to-editor performance or production memory guarantees. The full UI scenario duration is also recorded, including deliberate test waits/gestures. Local build/test records retain actual APK/dictionary bytes; the public numeric summary can include allocated Rime-directory KiB after testing, including compiled data and synthetic test learning. These are not a production user-data size guarantee. No physical-device benchmark, release signing or store publication is claimed.
 
 ### C3 统一页面 APK 场景
 
@@ -155,4 +163,4 @@ API 35 整体触控另以系统字体 1.3 倍运行；首装设置先开路径�
 
 `PointerTraceTest` adds nine on-device component tests against the shipped Pointers/Gesture code. They cover center/eight directions, both sides of all eight sector boundaries, distance settings, roundtrip direction and explicit Shift, clockwise center and independent anticircle, sensitivity/wrap/reversal, a latched Shift, cancellation, and Slider capture/repeat/Ctrl behavior. Controlled raw coordinates and callback action kinds are recorded in `pointer-traces.jsonl`; this is not a substitute for system-injected IME touch and actual editor-event evidence. The interaction driver requires the trace report before it can pass.
 
-The upgrade driver records and closes at most one specifically observed Pixel Launcher ANR over the shipped launcher; it does not dismiss MIANCAK failures. Reboot failures retain bounded ADB stderr and device-list diagnostics. Screenshots remain in artifacts; console logs contain filenames/sizes instead of large Base64 lines. All these operations stay under the script and stage deadlines.
+The upgrade driver records and closes at most one specifically observed Pixel Launcher ANR over the shipped launcher; it does not dismiss MIANCAK failures. Reboot failures retain bounded local ADB diagnostics. Raw screenshots, diagnostic text and hierarchies remain local; public artifacts contain typed summaries and the job console contains fixed status tokens. All these operations stay under the script and stage deadlines.

@@ -24,6 +24,7 @@ import juloo.keyboard2.prefs.LayoutsPreference;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import static org.junit.Assert.*;
+import static juloo.keyboard2.ProgressEvidence.Stage.*;
 
 @RunWith(AndroidJUnit4.class)
 public class ImeInteractionTest
@@ -37,15 +38,33 @@ public class ImeInteractionTest
 
   @Test public void touchMixedInputAndEditorLifecycles() throws Exception
   {
+    ProgressEvidence progress = AndroidProgressEvidence.start(
+        InstrumentationRegistry.getInstrumentation().getTargetContext(),
+        InstrumentationRegistry.getArguments().getString("restartOnly", "false").equals("true")
+          ? ProgressEvidence.Run.RESTART : ProgressEvidence.Run.INTERACTIONS);
+    try { runWithProgress(progress); }
+    finally { progress.close(); }
+  }
+
+  private void runWithProgress(ProgressEvidence progress) throws Exception
+  {
+    progress.mark(START);
     // Keep the Fn probe and subsequent lifecycle scenario in one target
     // process. Ending a separate instrumentation force-stops the active IME
     // and races Android's asynchronous fallback/rebind before this fixture.
     if (!InstrumentationRegistry.getArguments().getString("restartOnly", "false").equals("true"))
     {
+      progress.scope(ProgressEvidence.Scope.FN); progress.mark(FN_ENTER);
       new FnInteractionTest().pairedVariantsDeliverFunctionEventsAndKeepSharedControls();
-      new SymbolInteractionTest().categoriesPagesWidthsAndControlsDeliverActualText();
+      progress.mark(FN_RETURN);
+      progress.scope(ProgressEvidence.Scope.SYMBOL); progress.mark(SYMBOL_ENTER);
+      new SymbolInteractionTest(progress).categoriesPagesWidthsAndControlsDeliverActualText();
+      progress.mark(SYMBOL_RETURN);
     }
+    progress.scope(ProgressEvidence.Scope.PAGE_EDITOR); progress.mark(PAGE_EDITOR_ENTER);
     new PageEditorInteractionTest().editAndVerify(InstrumentationRegistry.getArguments().getString("restartOnly", "false").equals("true"));
+    progress.mark(PAGE_EDITOR_RETURN);
+    progress.scope(ProgressEvidence.Scope.LIFECYCLE); progress.mark(LIFECYCLE_ENTER);
     instrumentation = InstrumentationRegistry.getInstrumentation();
     context = instrumentation.getTargetContext();
     pkg = context.getPackageName();
@@ -67,6 +86,7 @@ public class ImeInteractionTest
     device.executeShellCommand("ime set " + pkg + "/juloo.keyboard2.Keyboard2");
     activity = (ImeTestActivity)instrumentation.startActivitySync(new Intent(context, ImeTestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     String output = "";
+    Throwable primary = null;
     try
     {
       focus(activity.first);
@@ -125,7 +145,7 @@ public class ImeInteractionTest
       assertEquals("西安", first);
       assertEquals(output, text(activity.first));
       gesture(0.75f, 2, 1, -1);
-      output += first; awaitText(activity.first, output); awaitMode("EN");
+      output += "xi'an"; awaitText(activity.first, output); awaitMode("EN");
       type("ok"); output += "ok"; awaitText(activity.first, output);
       gesture(0.75f, 2, 1, -1); awaitMode("中文");
       screenshot("chinese-punctuation-and-separator");
@@ -214,6 +234,7 @@ public class ImeInteractionTest
       assertNotNull(paste); paste.click();
       output += clipboardCandidate + clipboardText; awaitText(activity.first, output); awaitIdlePreedit();
       screenshot("clipboard-composition-paste");
+      pinOlderClipboardKeepsCurrent(clipboardText);
       UiObject2 clips = find("miancak_clipboard_scroll"); clips.setGestureMargin(4);
       clips.scroll(androidx.test.uiautomator.Direction.UP, 1f);
       history = find("miancak_clipboard_history"); if (history.isChecked()) history.click();
@@ -288,24 +309,19 @@ public class ImeInteractionTest
       assertNotNull(find("miancak_expanded_candidates"));
       assertEquals("Expansion must keep the allocated keyboard height", inputBounds, find("miancak_input_surface").getVisibleBounds());
       screenshot("expanded-candidates");
-      assertEquals(pageOne,candidate());UiObject2 eighth=null;
-      for(int attempt=0;attempt<16;attempt++)
-      {
-        eighth=device.findObject(By.descStartsWith("Candidate 80: "));
-        if(eighth!=null && eighth.getVisibleBounds().height()>16)break;
-        UiObject2 panel=find("miancak_expanded_candidates");assertNotNull(panel);
-        panel.setGestureMargin(20);panel.scroll(androidx.test.uiautomator.Direction.DOWN,.6f);
-      }
-      assertNotNull("Candidates omitted from the compact row must remain reachable", eighth);
-      String eighthText = eighth.getText();
-      eighth.click(); output += eighthText; awaitText(activity.first, output);
-      assertTrue(device.wait(Until.gone(By.res(pkg, "miancak_expanded_candidates")), 15000));
+      assertEquals(pageOne, candidate());
+      output = commitExpandedCandidate(activity.first, output, scrollToExpandedRank(80));
       type("shi"); candidate();
       find("miancak_expand_candidates").click();
       assertNotNull(find("miancak_expanded_candidates"));
       device.pressBack();
       assertTrue(device.wait(Until.gone(By.res(pkg, "miancak_expanded_candidates")), 15000));
       assertNotNull(keyboard());
+      assertEquals(output, text(activity.first));
+      find("miancak_expand_candidates").click();
+      output = selectVisibleExpandedCandidate(activity.first, output);
+      output = verifyExpandedPartialSelection(activity.first, output);
+      type("shi"); candidate();
       find("miancak_cancel").click(); awaitIdlePreedit();
       assertEquals(output, text(activity.first));
       // Space confirms once, while Backspace edits preedit before editor text.
@@ -330,8 +346,8 @@ public class ImeInteractionTest
       tap('q'); tap('q'); output += "QQ"; awaitText(activity.first, output);
       tap(0.75f, 2);
       type("nihao"); first = candidate();
-      language().click(); // Active composition confirms before changing mode.
-      output += first; awaitText(activity.first, output);
+      language().click(); // Unselected input becomes raw English, not the first candidate.
+      output += "nihao"; awaitText(activity.first, output);
       awaitMode("EN");
       Rect englishGeometry = keyboard().getVisibleBounds();
       assertEquals(chineseGeometry, englishGeometry);
@@ -339,15 +355,25 @@ public class ImeInteractionTest
       tap(9.25f, 2); output = output.substring(0, output.length() - 1); awaitText(activity.first, output);
       screenshot("mixed-input");
       language().click(); awaitMode("中文");
+      type("nihao"); candidate();
+      tap(0.75f, 2); // Completed center Shift hands off raw letters, preserving its capital latch.
+      output += "nihao"; awaitText(activity.first, output); awaitMode("EN");
+      tap('q'); output += "Q"; awaitText(activity.first, output);
+      assertEquals("EN", language().getText());
+      language().click(); awaitMode("中文");
       // An existing composition survives keyboard-view recreation for a theme change.
       type("nihao"); first = candidate();
       instrumentation.runOnMainSync(() -> DirectBootAwarePreferences.get_shared_preferences(context).edit().putString("theme", "light").commit());
       assertEquals(first, candidate());
       find("miancak_cancel").click(); awaitIdlePreedit();
       // A field switch cancels uncommitted text rather than leaking it into either editor.
-      type("nihao");
+      type("nihao"); candidate();
+      find("miancak_expand_candidates").click();
+      assertNotNull(find("miancak_expanded_candidates"));
       focus(activity.second);
-      assertEquals(output, text(activity.first));
+      assertTrue(device.wait(Until.gone(By.res(pkg, "miancak_expanded_candidates")), 15000));
+      awaitText(activity.first, output);
+      awaitText(activity.second, "");
       type("di"); first = candidate();
       device.findObject(By.descStartsWith("Candidate 1: ")).click();
       awaitText(activity.second, first);
@@ -373,6 +399,13 @@ public class ImeInteractionTest
       awaitText(activity.number, "123");
       // A no-learning text field still supports Chinese composition.
       focus(activity.privateField); ensureChinese();
+      android.view.inputmethod.EditorInfo privateEditor =
+          ((ImeTestActivity.RecordingEditText)activity.privateField).lastConnectionInfo;
+      assertNotNull("The no-learning editor must open a real IME connection", privateEditor);
+      assertEquals("NO_SUGGESTIONS would mask a regression in the explicit privacy flag", 0,
+          privateEditor.inputType & android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+      assertTrue((privateEditor.imeOptions &
+          android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0);
       type("nihao"); first = candidate(); gesture('c', -1, -1);
       awaitText(activity.privateField, first + "。");
       screenshot("private-field");
@@ -383,6 +416,7 @@ public class ImeInteractionTest
       device.setOrientationLeft();
       awaitOrientation(android.content.res.Configuration.ORIENTATION_LANDSCAPE);
       assertTrue(device.wait(Until.hasObject(By.res(pkg, "keyboard_view")), 15000));
+      assertTrue(device.wait(Until.gone(By.res(pkg, "miancak_expanded_candidates")), 15000));
       awaitIdlePreedit();
       Rect landscapeChinese = keyboard().getVisibleBounds();
       screenshot("rotation-landscape");
@@ -390,6 +424,17 @@ public class ImeInteractionTest
       assertEquals(landscapeChinese, keyboard().getVisibleBounds());
       screenshot("rotation-landscape-english");
       language().click(); awaitMode("中文");
+      activity = (ImeTestActivity)instrumentation.startActivitySync(new Intent(context, ImeTestActivity.class)
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+      focus(activity.first); ensureChinese();
+      String landscapeOutput = "";
+      for (int repeat = 0; repeat < 2; repeat++)
+      {
+        type("shi"); candidate();
+        find("miancak_expand_candidates").click();
+        landscapeOutput = repeat == 0 ? commitExpandedCandidate(activity.first, landscapeOutput, scrollToExpandedRank(80))
+            : selectVisibleExpandedCandidate(activity.first, landscapeOutput);
+      }
       device.setOrientationNatural();
       awaitOrientation(android.content.res.Configuration.ORIENTATION_PORTRAIT);
       assertTrue(device.wait(Until.hasObject(By.res(pkg, "keyboard_view")), 15000));
@@ -417,11 +462,30 @@ public class ImeInteractionTest
         stream.write(("Complete touch/lifecycle scenario ms=" + (SystemClock.elapsedRealtime() - began) + "\nEmulator API=" + android.os.Build.VERSION.SDK_INT + "\n").getBytes(StandardCharsets.UTF_8));
       }
     }
+    catch (Exception | Error failure) { primary = failure; throw failure; }
     finally
     {
-      screenshot("final-state");
-      device.unfreezeRotation();
+      progress.mark(FINALLY_ENTER);
+      try
+      {
+        progress.mark(EVIDENCE_ENTER);
+        try { screenshot("final-state"); progress.mark(EVIDENCE_RETURN); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        catch (Exception | AssertionError unavailable)
+        { android.util.Log.w("MiancakInteractions", "optional-final-ui-evidence-unavailable"); }
+        catch (Error fatal) { if (primary == null) { primary = fatal; throw fatal; } }
+      }
+      finally
+      {
+        ProgressEvidence.cleanup(primary, () -> {
+          progress.mark(TEARDOWN_ENTER);
+          device.unfreezeRotation();
+          progress.mark(TEARDOWN_RETURN);
+        });
+        progress.mark(FINALLY_RETURN);
+      }
     }
+    progress.mark(LIFECYCLE_RETURN);
   }
 
   private UiObject2 find(String id) { return device.wait(Until.findObject(By.res(pkg, id)), 10000); }
@@ -516,6 +580,119 @@ public class ImeInteractionTest
     assertEquals("Unexpected candidate page", equal, value.equals(text));
   }
   private void awaitIdlePreedit() { assertTrue(device.wait(Until.gone(By.descStartsWith("Pinyin: ")), 15000)); }
+
+  private String selectVisibleExpandedCandidate(EditText editor, String output)
+  {
+    UiObject2 panel = find("miancak_expanded_candidates");
+    assertNotNull(panel);
+    UiObject2 choice = panel.wait(Until.findObject(By.descStartsWith("Candidate ")), 15000);
+    assertNotNull("The reopened candidate pane must offer a visible choice", choice);
+    return commitExpandedCandidate(editor, output, choice);
+  }
+
+  private UiObject2 scrollToExpandedRank(int rank)
+  {
+    for (int attempt = 0; attempt <= 16; attempt++)
+    {
+      UiObject2 panel = find("miancak_expanded_candidates");
+      assertNotNull(panel);
+      UiObject2 choice = panel.findObject(By.descStartsWith("Candidate " + rank + ": "));
+      if (choice != null && choice.getVisibleBounds().height() > 16) return choice;
+      if (attempt == 16) break;
+      panel.setGestureMargin(20);
+      panel.scroll(androidx.test.uiautomator.Direction.DOWN, .6f);
+    }
+    throw new AssertionError("Expanded candidate rank " + rank + " was not reachable");
+  }
+
+  private String commitExpandedCandidate(EditText editor, String output, UiObject2 choice)
+  {
+    String expected = output + choice.getText();
+    tapInsideExpandedPanel(choice);
+    try
+    {
+      awaitText(editor, expected);
+      assertTrue("The panel must close after confirmed receiver commit",
+          device.wait(Until.gone(By.res(pkg, "miancak_expanded_candidates")), 15000));
+      assertEquals("The expanded tap must commit once", expected, text(editor));
+    }
+    catch (AssertionError failure)
+    {
+      try
+      {
+        boolean open = device.hasObject(By.res(pkg, "miancak_expanded_candidates"));
+        boolean preedit = device.hasObject(By.descStartsWith("Pinyin: "));
+        failure.addSuppressed(new AssertionError("Expanded tap state: panel=" + open +
+            ", preedit=" + preedit + ", unchanged receiver=" + output.equals(text(editor))));
+      }
+      catch (RuntimeException | AssertionError diagnosticFailed) { failure.addSuppressed(diagnosticFailed); }
+      throw failure;
+    }
+    return expected;
+  }
+
+  private void tapInsideExpandedPanel(UiObject2 choice)
+  {
+    UiObject2 panel = find("miancak_expanded_candidates");
+    assertNotNull("Tap must be in the expanded panel", panel);
+    Rect bounds = choice.getVisibleBounds();
+    assertTrue("Choice center is outside the expanded panel",
+        panel.getVisibleBounds().contains(bounds.centerX(), bounds.centerY()));
+    assertTrue(device.click(bounds.centerX(), bounds.centerY()));
+  }
+
+  private String verifyExpandedPartialSelection(EditText editor, String output)
+  {
+    type("nihaoshijie");
+    assertTrue(device.wait(Until.hasObject(By.res(pkg, "miancak_preedit").desc("Pinyin: ni hao shi jie")), 20000));
+    find("miancak_expand_candidates").click();
+    UiObject2 panel = find("miancak_expanded_candidates");
+    assertNotNull(panel);
+    // The compact prefix and lower-panel rows are disjoint. The fitted count
+    // varies with width and font size; rank-80 coverage stays lower-panel-only.
+    UiObject2 prefix = null, surface = null;
+    String scope = "";
+    long end = SystemClock.uptimeMillis() + 15000;
+    do
+    {
+      panel = device.findObject(By.res(pkg, "miancak_expanded_candidates"));
+      assertNotNull("Expanded panel closed before prefix selection", panel);
+      prefix = panel.findObject(By.descStartsWith("Candidate ").text("你好"));
+      surface = panel; scope = "expanded";
+      if (prefix == null)
+      {
+        surface = device.findObject(By.res(pkg, "miancak_compact_candidates"));
+        if (surface != null) prefix = surface.findObject(By.descStartsWith("Candidate ").text("你好"));
+        scope = "compact";
+      }
+      if (prefix == null) SystemClock.sleep(50);
+    }
+    while (prefix == null && SystemClock.uptimeMillis() < end);
+    assertNotNull("The prefix must be present in a known candidate surface", prefix);
+    android.util.Log.i("MiancakInteractions", "partial-prefix-surface=" + scope);
+    if (scope.equals("expanded")) tapInsideExpandedPanel(prefix);
+    else
+    {
+      Rect bounds = prefix.getVisibleBounds();
+      assertTrue("Compact prefix center must be inside the compact strip",
+          surface.getVisibleBounds().contains(bounds.centerX(), bounds.centerY()));
+      assertFalse("Compact prefix center must not overlap the expanded panel",
+          panel.getVisibleBounds().contains(bounds.centerX(), bounds.centerY()));
+      assertTrue(device.click(bounds.centerX(), bounds.centerY()));
+    }
+    assertTrue(device.wait(Until.hasObject(By.res(pkg, "miancak_preedit").descStartsWith("Pinyin: 你好")), 15000));
+    assertNotNull("Selecting a partial phrase keeps the remaining choices open", find("miancak_expanded_candidates"));
+    awaitText(editor, output);
+    device.pressBack();
+    assertTrue(device.wait(Until.gone(By.res(pkg, "miancak_expanded_candidates")), 15000));
+    assertEquals(output, text(editor));
+    tap(0.75f, 2);
+    String expected = output + "你好shijie";
+    awaitText(editor, expected);
+    awaitMode("EN");
+    ensureChinese();
+    return expected;
+  }
   private void awaitOrientation(int expected)
   {
     long end = SystemClock.uptimeMillis() + 15000;
@@ -552,6 +729,80 @@ public class ImeInteractionTest
     String[] result = { "" };
     instrumentation.runOnMainSync(() -> result[0] = edit.getText().toString());
     return result[0];
+  }
+
+  /** Actual pin button and system clipboard; runs only in the prepared full
+   * interaction guest, after the existing composition-paste assertions. */
+  private void pinOlderClipboardKeepsCurrent(String older) throws Exception
+  {
+    String newer = "MIANCAK newer clipboard β🙂";
+    android.content.ClipboardManager clipboard =
+      (android.content.ClipboardManager)context.getSystemService(Context.CLIPBOARD_SERVICE);
+    SharedPreferences pins = context.getSharedPreferences("pinned_clipboards", Context.MODE_PRIVATE);
+    String savedPins = pins.getString("pinned", null);
+    Throwable primaryFailure = null;
+    try
+    {
+      instrumentation.runOnMainSync(() -> clipboard.setPrimaryClip(
+          android.content.ClipData.newPlainText("Synthetic pin regression", newer)));
+      assertNotNull(device.wait(Until.findObject(By.res(pkg, "clipboard_entry_text").text(newer)), 15000));
+      assertPrimaryClipboard(clipboard, newer);
+      UiObject2 entry = clipboardEntry("clipboard_entry_text", older);
+      UiObject2 pin = entry.getParent().findObject(By.res(pkg, "clipboard_entry_addpin"));
+      assertNotNull(pin); pin.click();
+      UiObject2 pinned = clipboardEntry("clipboard_pin_text", older);
+      assertPrimaryClipboard(clipboard, newer);
+      org.json.JSONArray saved = new org.json.JSONArray(pins.getString("pinned", "[]"));
+      boolean contains = false;
+      for (int i = 0; i < saved.length(); i++) contains |= older.equals(saved.getString(i));
+      assertTrue("Pin button must persist the selected older text", contains);
+      UiObject2 remove = pinned.getParent().findObject(By.res(pkg, "clipboard_pin_remove"));
+      assertNotNull(remove); remove.click();
+      UiObject2 confirm = device.wait(Until.findObject(By.res("android", "button1")), 15000);
+      assertNotNull(confirm); confirm.click();
+      assertTrue(device.wait(Until.gone(By.res(pkg, "clipboard_pin_text").text(older)), 15000));
+      assertPrimaryClipboard(clipboard, newer);
+    }
+    catch (Exception | Error failure)
+    {
+      primaryFailure = failure;
+      throw failure;
+    }
+    finally
+    {
+      try
+      {
+        SharedPreferences.Editor restore = pins.edit();
+        if (savedPins == null) restore.remove("pinned"); else restore.putString("pinned", savedPins);
+        assertTrue("Restore synthetic pinned-clipboard fixture", restore.commit());
+        instrumentation.runOnMainSync(() -> clipboard.setPrimaryClip(
+            android.content.ClipData.newPlainText("APK test", older)));
+      }
+      catch (Exception | Error cleanup)
+      {
+        if (primaryFailure != null) primaryFailure.addSuppressed(cleanup); else throw cleanup;
+      }
+    }
+  }
+
+  private UiObject2 clipboardEntry(String resource, String text) throws Exception
+  {
+    new androidx.test.uiautomator.UiScrollable(new androidx.test.uiautomator.UiSelector()
+        .resourceId(pkg + ":id/miancak_clipboard_scroll")).scrollIntoView(
+          new androidx.test.uiautomator.UiSelector().resourceId(pkg + ":id/" + resource).text(text));
+    UiObject2 entry = device.wait(Until.findObject(By.res(pkg, resource).text(text)), 15000);
+    assertNotNull(entry); assertTrue("Clipboard entry must be visible", entry.getVisibleBounds().height() > 16);
+    return entry;
+  }
+
+  private void assertPrimaryClipboard(android.content.ClipboardManager clipboard, String expected)
+  {
+    instrumentation.runOnMainSync(() -> {
+      android.content.ClipData current = clipboard.getPrimaryClip();
+      assertNotNull("Focused test app must read the actual primary clipboard", current);
+      assertEquals(1, current.getItemCount());
+      assertEquals(expected, String.valueOf(current.getItemAt(0).getText()));
+    });
   }
   private void awaitText(EditText edit, String expected)
   {

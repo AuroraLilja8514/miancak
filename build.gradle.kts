@@ -10,6 +10,8 @@ dependencies {
   implementation("androidx.window:window-java:1.4.0")
   implementation("androidx.core:core:1.16.0") // Version 1.17.0 available with sdk 36
   testImplementation("junit:junit:4.13.2")
+  // Real JSON for filesystem recovery tests; not an application/APK dependency.
+  testImplementation("org.json:json:20250517")
   androidTestImplementation("androidx.test:runner:1.6.2")
   androidTestImplementation("androidx.test.ext:junit:1.2.1")
   androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
@@ -23,10 +25,10 @@ android {
 
   defaultConfig {
     applicationId = "org.miancak.keyboard"
-    minSdk = 21
+    minSdk = 33
     targetSdk { version = release(36) }
-    versionCode = providers.gradleProperty("miancakVersionCode").orNull?.toInt() ?: 5
-    versionName = "0.3.2"
+    versionCode = providers.gradleProperty("miancakVersionCode").orNull?.toInt() ?: 8
+    versionName = "0.3.4"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
       abiFilters.addAll((providers.gradleProperty("miancakAbis").orNull
@@ -45,7 +47,7 @@ android {
       manifest.srcFile("AndroidManifest.xml")
       java.srcDirs("srcs/juloo.keyboard2", "vendor/cdict/java/juloo.cdict")
       res.srcDirs("res", "build/generated-resources")
-      assets.srcDirs("assets", "build/generated-rime-assets")
+      assets.srcDirs("assets", "build/generated-rime-delivery")
     }
 
     named("test") {

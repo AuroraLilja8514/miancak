@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -17,7 +18,20 @@ public final class ImeTestActivity extends Activity
   public static final class RecordingEditText extends EditText
   {
     public final java.util.List<Integer> menuActions = new java.util.concurrent.CopyOnWriteArrayList<>();
+    public volatile EditorInfo lastConnectionInfo;
     public RecordingEditText(android.content.Context context) { super(context); }
+    @Override public InputConnection onCreateInputConnection(EditorInfo out)
+    {
+      InputConnection result = super.onCreateInputConnection(out);
+      if (result != null)
+      {
+        EditorInfo flags = new EditorInfo();
+        flags.inputType = out.inputType;
+        flags.imeOptions = out.imeOptions;
+        lastConnectionInfo = flags;
+      }
+      return result;
+    }
     @Override public boolean onTextContextMenuItem(int id)
     { menuActions.add(id); return super.onTextContextMenuItem(id); }
   }
@@ -38,8 +52,9 @@ public final class ImeTestActivity extends Activity
     second = editor(root, R.id.test_second_editor, "second_editor", InputType.TYPE_CLASS_TEXT);
     password = editor(root, R.id.test_password_editor, "password_editor", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
     number = editor(root, R.id.test_number_editor, "number_editor", InputType.TYPE_CLASS_NUMBER);
-    privateField = editor(root, R.id.test_private_editor, "private_editor", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-    privateField.setImeOptions(0x1000000 | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+    // Test the explicit IME flag alone, not the independent NO_SUGGESTIONS policy.
+    privateField = editor(root, R.id.test_private_editor, "private_editor", InputType.TYPE_CLASS_TEXT);
+    privateField.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
     Button webButton = new Button(this);
     webButton.setText("Web editor");
     webButton.setContentDescription("open_web_editor");

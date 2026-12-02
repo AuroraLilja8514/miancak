@@ -220,6 +220,97 @@ public final class PageCustomizationTest
     catch (IllegalArgumentException expected) {}
     assertEquals(before, PageKeyOverrides.export(preferences));
   }
+
+  @Test public void actionSuffixErrorsRejectEverySupportedImportVersionAtomically() throws Exception
+  {
+    SharedPreferences preferences = prefs();
+    preferences.edit().putString("unrelated", "preserve").putBoolean("other_flag", true).commit();
+    PageKeyOverrides edits = new PageKeyOverrides();
+    edits.set("zh", 0, 0, 1, false, PageKeyOverrides.literal("原样")); edits.save(preferences);
+    String exported = PageKeyOverrides.export(preferences);
+    java.util.Map<String, ?> before = new java.util.HashMap<>(preferences.getAll());
+    for (int version = 1; version <= 4; version++)
+      for (String action : new String[] {":literal:'你好'junk", ":engine:'ni' hao",
+          ":str:'hello'world", ":char:a,enter", ":keyevent:66,space"})
+      {
+        JSONObject invalid = new JSONObject(exported).put("version", version);
+        invalid.getJSONObject("pages").put("zh", new JSONObject().put("0:0:0", action));
+        try
+        {
+          PageKeyOverrides.importJson(preferences, context().getResources(), invalid.toString());
+          fail("Imported an action with unconsumed text");
+        }
+        catch (KeyValueParser.ParseError expected) {}
+        assertEquals(before, preferences.getAll());
+        assertEquals(exported, PageKeyOverrides.export(preferences));
+      }
+  }
+  @Test public void fileEncodingRejectsMalformedBytesAndKeepsExactValidActions() throws Exception
+  {
+    SharedPreferences preferences = prefs();
+    PageKeyOverrides edits = new PageKeyOverrides();
+    edits.set("en", 0, 0, 0, false, PageKeyOverrides.literal("旧")); edits.save(preferences);
+    String before = PageKeyOverrides.export(preferences);
+    java.util.Map<String, ?> values = new java.util.HashMap<>(preferences.getAll());
+    JSONObject next = new JSONObject(before);
+    String text = "你好🙂�";
+    next.getJSONObject("pages").getJSONObject("en").put("0:0:0", PageKeyOverrides.literal(text + "?"));
+    byte[] malformed = next.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    for (int i = 0; i < malformed.length; i++) if (malformed[i] == '?') malformed[i] = (byte)0x80;
+    try
+    {
+      PageKeyOverrides.importJson(preferences, context(), PageKeyOverrides.decodeImportFile(malformed));
+      fail("Malformed file changed a key action");
+    }
+    catch (java.nio.charset.CharacterCodingException expected) {}
+    assertEquals(values, preferences.getAll());
+    assertEquals(before, PageKeyOverrides.export(preferences));
+    next.getJSONObject("pages").getJSONObject("en").put("0:0:0", PageKeyOverrides.literal(text));
+    PageKeyOverrides.importJson(preferences, context(), PageKeyOverrides.decodeImportFile(
+        next.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    assertEquals(text, PageKeyOverrides.load(preferences).apply("en", PageLayouts.base(context().getResources(), "en"))
+        .rows.get(0).keys.get(0).keys[0].getSemanticText());
+  }
+
+  @Test public void savedPrefixCompatibilitySurvivesWhileNewEditsRejectTheSuffix() throws Exception
+  {
+    SharedPreferences preferences = prefs();
+    String stored = new JSONObject().put("zh", new JSONObject()
+        .put("0:0:0", ":literal:'保留'old-suffix")).toString();
+    preferences.edit().putString(PageKeyOverrides.KEY, stored).commit();
+    java.util.Map<String, ?> before = new java.util.HashMap<>(preferences.getAll());
+    PageKeyOverrides edits = PageKeyOverrides.load(preferences);
+    KeyboardData layout = edits.apply("zh", PageLayouts.base(context().getResources(), "zh"));
+    assertEquals("保留", layout.rows.get(0).keys.get(0).keys[0].getSemanticText());
+    String draft = edits.snapshot();
+    try { edits.set("zh", 0, 0, 0, false, ":literal:'新'ignored"); fail(); }
+    catch (KeyValueParser.ParseError expected) {}
+    assertEquals(draft, edits.snapshot());
+    assertEquals(stored, PageKeyOverrides.raw(preferences));
+    assertEquals(before, preferences.getAll());
+  }
+
+  @Test public void previousWorkingBundleKeepsCompatibilityWithoutRelaxingFileImports() throws Exception
+  {
+    SharedPreferences preferences = prefs();
+    String legacyAction = ":literal:'保留'old-suffix";
+    String stored = new JSONObject().put("zh", new JSONObject().put("0:0:0", legacyAction)).toString();
+    preferences.edit().putString(PageKeyOverrides.KEY, stored).putString("unrelated", "keep").commit();
+    PageKeyOverrides next = PageKeyOverrides.load(preferences);
+    next.set("zh", 0, 0, 0, false, PageKeyOverrides.literal("新值")); next.save(preferences);
+    String previous = preferences.getString(PageKeyOverrides.KEY + "_previous_bundle", "");
+    java.util.Map<String, ?> beforeImport = new java.util.HashMap<>(preferences.getAll());
+    try { PageKeyOverrides.importJson(preferences, context(), previous); fail(); }
+    catch (KeyValueParser.ParseError expected) {}
+    assertEquals(beforeImport, preferences.getAll());
+    PageKeyOverrides.restorePrevious(preferences, context());
+    assertEquals(legacyAction, PageKeyOverrides.load(preferences).action("zh", 0, 0, 0, false));
+    KeyboardData restored = PageKeyOverrides.load(preferences).apply("zh", PageLayouts.base(context().getResources(), "zh"));
+    assertEquals("保留", restored.rows.get(0).keys.get(0).keys[0].getSemanticText());
+    assertEquals("keep", preferences.getString("unrelated", ""));
+    JSONObject undo = new JSONObject(preferences.getString(PageKeyOverrides.KEY + "_previous_bundle", ""));
+    assertEquals(PageKeyOverrides.literal("新值"), undo.getJSONObject("pages").getJSONObject("zh").getString("0:0:0"));
+  }
   @Test public void savedEditsCannotOutgrowTheirOwnPortableFileLimit() throws Exception
   {
     SharedPreferences preferences = prefs(); String before = PageKeyOverrides.export(preferences);

@@ -36,6 +36,7 @@ public final class WordTableUiTest
     device.wakeUp(); device.setOrientationNatural();
     String phase = InstrumentationRegistry.getArguments().getString("wordPhase", "prepare");
     assertEquals(phase.equals("prepare") ? 2 : BuildConfig.VERSION_CODE, context.getPackageManager().getPackageInfo(pkg, 0).versionCode);
+    Throwable primary = null;
     try
     {
       rebindFixture(); openManager();
@@ -90,7 +91,13 @@ public final class WordTableUiTest
       writeLearningIndex();
       screenshot("word-tables-" + phase + "-ready");
     }
-    finally { screenshot("word-tables-" + phase + "-final"); device.unfreezeRotation(); }
+    catch (Exception | Error failure) { primary = failure; throw failure; }
+    finally
+    {
+      try { screenshot("word-tables-" + phase + "-final"); }
+      catch (Error fatal) { if (primary == null) { primary = fatal; throw fatal; } }
+      finally { ProgressEvidence.cleanup(primary, device::unfreezeRotation); }
+    }
   }
   private JSONObject expected() throws Exception
   {
@@ -341,10 +348,12 @@ public final class WordTableUiTest
     }
     throw new AssertionError(letter);
   }
-  private void screenshot(String name) throws Exception
+  private void screenshot(String name)
+  { TestEvidence.optional(() -> captureUiEvidence(name)); }
+
+  private void captureUiEvidence(String name) throws Exception
   {
-    instrumentation.waitForIdleSync(); device.waitForIdle(); File folder = context.getExternalFilesDir("test-results");
-    assertTrue(folder.isDirectory() || folder.mkdirs()); assertTrue(device.takeScreenshot(new File(folder, name + ".png")));
+    instrumentation.waitForIdleSync(); device.waitForIdle(); File folder = TestEvidence.directory(context); assertTrue(device.takeScreenshot(new File(folder, name + ".png")));
     device.dumpWindowHierarchy(new File(folder, name + ".xml"));
   }
 }

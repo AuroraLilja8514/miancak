@@ -72,6 +72,22 @@ public final class PointerTraceTest
     });
   }
 
+  @Test public void shiftActivationOccursAfterCompletedLatchNotTouchCancelOrFakePointer() throws Exception
+  {
+    main(() -> {
+      Trace shift = create(single(KeyValue.SHIFT)); shift.start();
+      assertTrue(shift.activations.isEmpty()); shift.finish();
+      assertEquals(Arrays.asList(KeyValue.SHIFT), shift.activations);
+      Trace cancelled = create(single(KeyValue.SHIFT)); cancelled.start(); cancelled.pointers.onTouchCancel();
+      assertTrue(cancelled.activations.isEmpty());
+      Trace fake = create(single(KeyValue.SHIFT));
+      fake.pointers.set_fake_pointer_state(fake.key, KeyValue.SHIFT, true, false);
+      assertTrue(fake.activations.isEmpty());
+      Trace swipe = create(key()); swipe.key.keys[0] = KeyValue.SHIFT; swipe.start(); swipe.move(100, 0); swipe.finish();
+      assertTrue(swipe.activations.isEmpty());
+    });
+  }
+
   @Test public void bothSidesOfEveryDirectionBoundary() throws Exception
   {
     main(() -> {
@@ -115,6 +131,40 @@ public final class PointerTraceTest
       KeyboardData.Key edited = key(); edited.keys[0] = KeyValue.layered(letter('a'), literal("转"));
       expect("clockwise-center", trace(edited, polar(0), polar(90), polar(180), polar(270), new float[] {0, 0}), literal("转"));
       expect("anticlockwise-independent", trace(edited, polar(0), polar(270), polar(180), polar(90), new float[] {0, 0}), literal("逆"));
+    });
+  }
+
+  @Test public void holdingACompletedGestureEmitsOnlyOnceWhileAnOrdinaryKeyCanRepeat() throws Exception
+  {
+    Trace[] active = new Trace[5];
+    java.util.concurrent.CountDownLatch deadline = new java.util.concurrent.CountDownLatch(1);
+    main(() -> {
+      config.longPressTimeout = 80;
+      config.longPressInterval = 25;
+      config.keyrepeat_enabled = true;
+      KeyboardData.Key edited = key();
+      edited.keys[0] = KeyValue.layered(letter('a'), literal("转"));
+      edited.keys[7] = KeyValue.layered(letter('h'), literal("上"));
+      for (int i = 0; i < active.length; i++) { active[i] = create(edited); active[i].start(); }
+      active[0].move(0, -100); active[0].move(-100, 0);
+      active[0].move(-105, 0);
+      active[1].move(0, -100); active[1].move(100, 0);
+      active[1].move(105, 0);
+      active[2].move(0, -100); active[2].move(0, 0);
+      active[4].move(0, -100);
+      new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(deadline::countDown, 180);
+    });
+    assertTrue("Android main looper did not cross the repeat deadline", deadline.await(5, java.util.concurrent.TimeUnit.SECONDS));
+    main(() -> {
+      for (Trace trace : active) trace.finish();
+      for (int i = 0; i < 3; i++) assertTrue("Gesture emitted a repeat before release", active[i].holds.isEmpty());
+      expect("held-anticlockwise", active[0], literal("逆"));
+      expect("held-clockwise", active[1], literal("转"));
+      expect("held-roundtrip", active[2], literal("上"));
+      assertFalse("Plain key repeat must remain available", active[3].holds.isEmpty());
+      expect("held-plain-key", active[3], letter('a'));
+      assertFalse("Ordinary directional repeat must remain available", active[4].holds.isEmpty());
+      expect("held-directional-key", active[4], letter('h'));
     });
   }
 
@@ -255,7 +305,7 @@ public final class PointerTraceTest
   {
     final KeyboardData.Key key;
     final Pointers pointers;
-    final List<KeyValue> ups = new ArrayList<>(), holds = new ArrayList<>();
+    final List<KeyValue> ups = new ArrayList<>(), holds = new ArrayList<>(), activations = new ArrayList<>();
     final List<Pointers.Modifiers> releasedModifiers = new ArrayList<>(), heldModifiers = new ArrayList<>();
     final JSONArray points = new JSONArray();
     boolean everSliding;
@@ -272,5 +322,6 @@ public final class PointerTraceTest
     @Override public void onPointerUp(KeyValue key, Pointers.Modifiers mods) { ups.add(key); releasedModifiers.add(mods); }
     @Override public void onPointerHold(KeyValue key, Pointers.Modifiers mods) { holds.add(key); heldModifiers.add(mods); }
     @Override public void onPointerFlagsChanged(boolean vibrate) {}
+    @Override public void onModifierActivated(KeyValue key, Pointers.Modifiers mods) { activations.add(key); }
   }
 }

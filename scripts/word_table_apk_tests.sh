@@ -7,12 +7,14 @@ if [ "${MIANCAK_TIMEOUT_SCRIPT:-}" != "$MIANCAK_ENTRY" ]; then
 fi
 source "$(dirname -- "$MIANCAK_ENTRY")/adb_timeout.sh"
 set -euo pipefail
+verify_test_target word-table
 mkdir -p test-results word-test-data
 collect() {
   stop_progress
   timeout --foreground 15s adb logcat -b all -d > test-results/logcat.txt || true
   timeout --foreground 10s adb shell cat /proc/meminfo > test-results/guest-memory.txt || true
   timeout --foreground 15s adb pull /sdcard/Android/data/org.miancak.keyboard.debug/files/test-results test-results/device || true
+  collect_verified_private_ui_evidence word-table
   python3 - <<'PY'
 from pathlib import Path
 for name in ('word-legacy-choice.png', 'word-tables-prepare-ready.png'):
@@ -50,6 +52,8 @@ if [[ "$actual_api" -ge 35 ]]; then
 fi
 adb shell mkdir -p /sdcard/Download
 for file in word-test-data/*.dict.yaml; do adb push "$file" /sdcard/Download/; done
+stage_wanxiang_test_assets artifacts/word-baseline.apk
+install_wanxiang_test_assets
 run_test() {
   local name="$1"
   shift
@@ -59,22 +63,10 @@ run_test() {
   grep -Eq 'OK \(' "test-results/$name.log"
 }
 record_learning() {
-  python3 - "$1" <<'PY'
-from pathlib import Path
-import hashlib,json,re,subprocess,sys
-def read(path):
-    return subprocess.check_output(['adb','exec-out','run-as','org.miancak.keyboard.debug','cat',path],timeout=30)
-paths=read('files/word-learning-index.txt').decode().splitlines()
-files={}
-for path in paths:
-    assert path.startswith('files/rime/user/') and '..' not in path.split('/') and re.fullmatch(r'[A-Za-z0-9_./-]+',path)
-    data=read(path)
-    files[path]={'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()}
-assert files and any(value['bytes']>0 for value in files.values()),'Expected real persisted learning database'
-Path('test-results','learning-'+sys.argv[1]+'.json').write_text(json.dumps(files,sort_keys=True,indent=2)+'\n')
-PY
+  [[ "${MIANCAK_VERIFIED_TEST_SERIAL:-}" == "${ANDROID_SERIAL:-}" && -n "${ANDROID_SERIAL:-}" ]] || return 1
+  python3 "$(dirname -- "$MIANCAK_ENTRY")/checked_word_learning.py" "$ANDROID_SERIAL" "$1"
 }
-run_test word-native -e class juloo.keyboard2.input.WordTableNativeTest
+run_test word-native -e class juloo.keyboard2.input.WordTableNativeTest,juloo.keyboard2.input.RimeConfigNativeTest
 adb shell ime enable org.miancak.keyboard.debug/juloo.keyboard2.Keyboard2
 run_test word-prepare -e class juloo.keyboard2.WordTableUiTest -e wordPhase prepare
 adb shell am force-stop org.miancak.keyboard.debug
@@ -85,13 +77,7 @@ cmp test-results/learning-before-install.json test-results/learning-after-instal
 run_test word-verify -e class juloo.keyboard2.WordTableUiTest -e wordPhase verify
 adb shell am force-stop org.miancak.keyboard.debug
 record_learning before-reboot
-timeout --foreground 30s adb reboot
-timeout --foreground 90s adb wait-for-device
-for attempt in $(seq 1 60); do
-  if [[ "$(timeout --foreground 5s adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
-  sleep 1
-done
-test "$(timeout --foreground 5s adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+reboot_verified_test_target
 adb shell input keyevent KEYCODE_WAKEUP
 if adb shell wm help 2>&1 | grep -q dismiss-keyguard; then adb shell wm dismiss-keyguard; else adb shell input keyevent 82; fi
 record_learning after-reboot
