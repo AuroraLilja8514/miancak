@@ -2,6 +2,7 @@
 """Actual signed APK installation, input, data preservation and real reboot."""
 from __future__ import annotations
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -344,9 +345,15 @@ def split_resources(apk):
     with ZipFile(apk) as archive:
         return 'assets/rime/delivery.json' in archive.namelist()
 
-RELEASE_PHASES = {"prepare", "verify", "rebooted"}
+CODE8_PHASES = {"input-ui", "public-setup", "private-input", "ordinary-input", "yaml-import", "yaml-rebooted"}
+RELEASE_PHASES = {"prepare", "verify", "rebooted"} | CODE8_PHASES
 RELEASE_MARKERS = {"launcher-ready", "preferences-verified",
-                   "offline-chinese-committed", "offline-english-committed"}
+                   "offline-chinese-committed", "offline-english-committed",
+                   "public-pack-downloaded", "online-setup-ready", "private-committed", "ordinary-committed",
+                   "private-editor-ready", "ordinary-editor-ready", "shift-unselected-raw", "shift-partial-raw",
+                   "partial-prefix-expanded", "partial-prefix-compact", "expanded-candidate-committed",
+                   "yaml-simplified-baseline", "yaml-picker-returned", "yaml-selected", "yaml-activated",
+                   "yaml-traditional-committed"}
 CACHE_LIMIT = 2 * 1024 * 1024
 
 def phase_markers(text, start_epoch):
@@ -374,7 +381,7 @@ def recent_exits(text, package, start, end):
 
 def read_release_cache(serial, name, deadline):
     if not re.fullmatch(r"emulator-[0-9]+", serial) or not re.fullmatch(
-            r"(prepare|verify|rebooted)-(final|actual-release-input)\.(png|xml)", name):
+            r"(prepare|verify|rebooted|input-ui|public-setup|private-input|ordinary-input|yaml-import|yaml-rebooted)-(final|actual-release-input)\.(png|xml)", name):
         raise ValueError("invalid release cache request")
     remaining = deadline - time.monotonic()
     if remaining <= .1:
@@ -422,6 +429,13 @@ def collect_phase_details(name, test_clock, unexpected):
                 "MiancakReleaseTest:I", "*:S"], 3, 128 * 1024)
             if state["status"] == "captured" and not state.get("truncated"):
                 report["markers"] = phase_markers(output, int(epoch))
+                if report["markers"]:
+                    last = report["markers"][-1]["stage"]
+                    print("RELEASE_LAST_UI_STAGE " + name + " " + last, flush=True)
+            if unexpected and report["exits"]:
+                reasons = sorted({entry["reason_code"] for rows in report["exits"].values() for entry in rows})
+                if reasons:
+                    print("RELEASE_GUEST_EXIT_REASONS " + name + " " + ",".join(map(str, reasons)), flush=True)
             diagnostic_write(directory, name + "-test-window.json", json.dumps(report, sort_keys=True) + "\n")
     features, status = diagnostic_capture(["adb", "-s", serial, "features"], 2, 4096)
     if status["status"] != "captured" or status.get("truncated") or "shell_v2" not in set(re.split(r"[,\s]+", features)):
@@ -437,10 +451,19 @@ def collect_phase_details(name, test_clock, unexpected):
         except (OSError, subprocess.TimeoutExpired):
             continue
 
-def phase(name, *, setup_resources=False):
+def phase(name, *, setup_resources=False, fresh_download=False, custom_yaml=False, code8=False):
+    ops.require(name in RELEASE_PHASES, "RELEASE_TEST_PHASE")
     shell("ime", "enable", PACKAGE + "/juloo.keyboard2.Keyboard2")
     shell("ime", "set", PACKAGE + "/juloo.keyboard2.Keyboard2")
     setup = ["-e", "releaseSetup", "true"] if setup_resources else []
+    if fresh_download:
+        ops.require(code8 and name == "public-setup" and setup_resources, "RELEASE_TEST_DOWNLOAD_PHASE")
+        setup += ["-e", "releaseFreshDownload", "true"]
+    if code8:
+        setup += ["-e", "releaseCode8", "true"]
+    if custom_yaml:
+        ops.require(code8 and name == "yaml-import", "RELEASE_TEST_YAML_PHASE")
+        setup += ["-e", "releaseYamlSha", hashlib.sha256(CUSTOM_YAML).hexdigest()]
     test_clock = ""
     try:
         test_clock = shell("date", shlex.quote("+%s|%Y-%m-%d %H:%M:%S"), timeout=2)
@@ -461,12 +484,108 @@ def phase(name, *, setup_resources=False):
     (RESULTS / (name + ".log")).write_text(text)
     passed = "OK (1 test)" in text and not re.search(
         r"FAILURES|INSTRUMENTATION_FAILED|Process crashed|shortMsg=", text)
+    if code8:
+        passed = passed and re.findall(r"(?m)^INSTRUMENTATION_STATUS: miancakSignedPhase=([^\r\n]+)", text) == [name]
     if not passed:
         # Raw instrumentation text remains local behind the console boundary.
         print("FAIL: RELEASE_INPUT_PHASE", flush=True)
-    ops.require(passed, "RELEASE_INPUT_" + name.upper())
+    ops.require(passed, "RELEASE_INPUT_" + name.upper().replace("-", "_"))
     print("PASS: ACTUAL_SIGNED_APK_" + name.upper(), flush=True)
 
+
+CUSTOM_YAML = b"# Synthetic release acceptance\npatch:\n  'switches/@7/reset': 1\n"
+CUSTOM_NAME = "wanxiang.custom.yaml"
+CUSTOM_SOURCE = "/sdcard/Download/" + CUSTOM_NAME
+STABLE_CODE5_SHA256 = "74e884ef6465c96b57daa174ae5f5ce585f2c55417b591c76b8b77f212684bd5"
+
+def read_guest_file(path):
+    result = snapshot_command("cat", path)
+    ops.require(result.returncode == 0 and not result.stderr, "RELEASE_TEST_DATA_READ")
+    return result.stdout
+
+def seed_custom_yaml():
+    # Only the file picker's public directory on the guarded disposable guest.
+    # Never write production preferences, catalog, selection or learning files.
+    command = "mkdir -p /sdcard/Download && set -C && printf %s " + shlex.quote(
+        CUSTOM_YAML.decode("ascii")) + " > " + CUSTOM_SOURCE
+    result = snapshot_command("sh", "-c", command)
+    ops.require(result.returncode == 0 and not result.stdout and not result.stderr,
+                "RELEASE_CODE8_CUSTOM_SOURCE_CREATE")
+    ops.require(read_guest_file(CUSTOM_SOURCE) == CUSTOM_YAML, "RELEASE_CODE8_CUSTOM_SOURCE_BYTES")
+    shell("am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+          "-d", "file://" + CUSTOM_SOURCE)
+
+def custom_slot():
+    root = "/data/user/0/" + PACKAGE + "/files/rime/word-tables"
+    patch_id = hashlib.sha256(CUSTOM_NAME.encode("ascii") + b"\0" + CUSTOM_YAML).hexdigest()
+    source = root + "/config-patches/" + patch_id + "/source.custom.yaml"
+    ops.require(read_guest_file(source) == CUSTOM_YAML, "RELEASE_CODE8_CUSTOM_ORIGINAL")
+    current = json.loads(read_guest_file(root + "/selection.json"))["current"]
+    slot = current.get("slot", "")
+    ops.require(current.get("base") == "bundled" and current.get("patches") == [patch_id] and
+                re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", slot),
+                "RELEASE_CODE8_CUSTOM_SELECTION")
+    return slot
+
+def learning_store():
+    # The known split production setup must use the Wanxiang teaching store,
+    # not the legacy .userdb retained from the v0.3.2 baseline.
+    root = "/data/user/0/" + PACKAGE + "/files/rime/user/wanxiang.userdb"
+    paths = sorted(snapshot_root(root, optional=False))
+    result = {p: hashlib.sha256(read_guest_file(p)).hexdigest() for p in paths}
+    ops.require(any(x != hashlib.sha256(b"").hexdigest() for x in learning_payload(result).values()),
+                "RELEASE_CODE8_LEARNING_STORE_EMPTY")
+    return result
+
+def learning_payload(values):
+    # For the positive control, bookkeeping (opening/closing the DB) alone is
+    # not evidence. Require actual LevelDB table or write-ahead log changes.
+    return {p: digest for p, digest in values.items() if re.fullmatch(
+        r"[0-9]+\.(?:log|ldb|sst)", p.rsplit("/", 1)[-1])}
+
+def verified_installed_apk(expected_hash):
+    result = snapshot_command("pm", "path", PACKAGE)
+    match = re.fullmatch(rb"package:(/data/app/[A-Za-z0-9_./~+=-]+/base\.apk)\r?\n", result.stdout)
+    ops.require(result.returncode == 0 and not result.stderr and match is not None,
+                "RELEASE_CODE8_INSTALLED_APK_PATH")
+    path = match[1].decode("ascii")
+    ops.require(not any(x in {"", ".", ".."} for x in path[1:].split("/")), "RELEASE_CODE8_INSTALLED_APK_PATH")
+    readback = snapshot_command("sha256sum", path)
+    ops.require(readback.returncode == 0 and not readback.stderr and
+                readback.stdout.decode("ascii", errors="replace").split() == [expected_hash, path],
+                "RELEASE_CODE8_INSTALLED_APK_DIGEST")
+
+@contextmanager
+def code8_stage(name, enabled, *, identity=None):
+    """Flush redacted, ordered outcomes as the test progresses in one guest."""
+    if not enabled:
+        yield
+        return
+    started = time.monotonic()
+    def record(status, error=None):
+        event = {"phase": name, "status": status, "seconds": round(time.monotonic() - started, 2)}
+        if identity is not None:
+            event["apk_sha256"] = identity
+        if error is not None:
+            event["reason"] = str(error) if isinstance(error, ops.ReleaseError) and re.fullmatch(
+                r"[A-Z0-9_]{1,100}", str(error)) else type(error).__name__
+        line = json.dumps(event, sort_keys=True)
+        print("RELEASE_STAGE " + line, flush=True)
+        with (RESULTS / "code8-phases.jsonl").open("a", encoding="ascii") as record:
+            record.write(line + "\n")
+            record.flush()
+            os.fsync(record.fileno())
+    record("started")
+    try:
+        yield
+    except BaseException as error:
+        try:
+            record("failed", error)
+        except (OSError, ops.ReleaseError):
+            pass  # Keep the primary failure even if the evidence sink is unavailable.
+        raise
+    else:
+        record("passed")
 
 def verify_release_target(api):
     """Read-only identity/empty-install guard before IME, root or app data access."""
@@ -499,12 +618,18 @@ def main():
     parser.add_argument("--signed", default="signed")
     parser.add_argument("--api", type=int, required=True)
     parser.add_argument("--timeout-seconds", type=int, default=3600)
+    parser.add_argument("--code8-gates", action="store_true", help="strict local v0.3.2 to v0.3.4 acceptance")
     args = parser.parse_args()
     def expired(signum, frame):
         raise ops.ReleaseError("RELEASE_DEVICE_TIMEOUT")
     signal.signal(signal.SIGALRM, expired)
     signal.alarm(args.timeout_seconds)
     RESULTS.mkdir(parents=True, exist_ok=True)
+    # Never mix interrupted runs or overwrite their evidence.
+    if args.code8_gates:
+        ops.require(not (RESULTS / "acceptance.json").exists(), "RELEASE_CODE8_STALE_ACCEPTANCE")
+        with (RESULTS / "code8-phases.jsonl").open("x", encoding="ascii"):
+            pass
     verify_release_target(args.api)
     global original_ime
     original_ime = shell("settings", "get", "secure", "default_input_method")
@@ -530,45 +655,99 @@ def main():
         candidate_split = split_resources(apk)
         legacy_to_wanxiang = (has_previous and old["version"] == "0.3.2"
                              and old["version_code"] == 5 and not baseline_split and candidate_split)
-        adb("install", "--no-incremental", str(prepared / "app-debug.apk"), timeout=180)
-        adb("install", "--no-incremental", str(prepared / "app-debug-androidTest.apk"), timeout=180)
-        adb("install", "--no-incremental", str(baseline), timeout=180)
-        shell("svc", "wifi", "disable"); shell("svc", "data", "disable")
-        shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
-        phase("prepare", setup_resources=baseline_split)
-        inactive()
-        before = snapshot("before-install")
-        legacy_reference = legacy_rime_snapshot(before) if legacy_to_wanxiang else None
-        if legacy_reference is not None:
-            ops.require(any(record["bytes"] > 0 for record in legacy_reference.values()),
-                        "RELEASE_LEGACY_RIME_NOT_PERSISTED")
-        adb("install", "--no-incremental", "-r", str(apk), timeout=180)
-        after = snapshot("after-install")
-        ops.require(before == after, "RELEASE_UPGRADE_DATA_CHANGED")
-        phase("verify", setup_resources=candidate_split)
-        inactive()
-        before_boot = snapshot("before-reboot")
-        if legacy_reference is not None:
-            require_legacy_rime_preserved(legacy_reference, before_boot)
-        boot_before = shell("cat", "/proc/sys/kernel/random/boot_id")
-        adb("reboot")
-        adb("wait-for-device", timeout=120)
-        deadline = time.monotonic() + 150
-        while time.monotonic() < deadline:
-            if shell("getprop", "sys.boot_completed", check=False) == "1":
-                break
-            time.sleep(2)
-        else:
-            raise ops.ReleaseError("RELEASE_REBOOT_TIMEOUT")
-        root()
-        boot_after = shell("cat", "/proc/sys/kernel/random/boot_id")
-        ops.require(boot_after != boot_before, "RELEASE_REBOOT_NOT_REAL")
-        after_boot = snapshot("after-reboot")
-        if legacy_reference is not None:
-            require_legacy_rime_preserved(legacy_reference, after_boot, after_reboot=True)
-        ops.require(after_boot == before_boot, "RELEASE_REBOOT_DATA_CHANGED")
-        shell("input", "keyevent", "82")
-        phase("rebooted")
+        code8 = args.code8_gates
+        candidate_hash = record["apk_sha256"]
+        if code8:
+            ops.require(legacy_to_wanxiang and new["version"] == "0.3.4" and new["version_code"] == 8
+                        and ops.file_sha(baseline) == STABLE_CODE5_SHA256, "RELEASE_CODE8_EXACT_APK_PAIR")
+        with code8_stage("baseline-install", code8, identity=STABLE_CODE5_SHA256):
+            adb("install", "--no-incremental", str(prepared / "app-debug.apk"), timeout=180)
+            adb("install", "--no-incremental", str(prepared / "app-debug-androidTest.apk"), timeout=180)
+            adb("install", "--no-incremental", str(baseline), timeout=180)
+            if code8:
+                verified_installed_apk(STABLE_CODE5_SHA256)
+            shell("svc", "wifi", "disable"); shell("svc", "data", "disable")
+            shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
+        with code8_stage("baseline-typing-and-data", code8, identity=STABLE_CODE5_SHA256):
+            phase("prepare", setup_resources=baseline_split, code8=code8)
+            inactive()
+            before = snapshot("before-install")
+            legacy_reference = legacy_rime_snapshot(before) if legacy_to_wanxiang else None
+            if legacy_reference is not None:
+                ops.require(any(record["bytes"] > 0 for record in legacy_reference.values()),
+                            "RELEASE_LEGACY_RIME_NOT_PERSISTED")
+        with code8_stage("signed-in-place-upgrade", code8, identity=candidate_hash):
+            adb("install", "--no-incremental", "-r", str(apk), timeout=180)
+            if code8:
+                verified_installed_apk(candidate_hash)
+            after = snapshot("after-install")
+            ops.require(before == after, "RELEASE_UPGRADE_DATA_CHANGED")
+        if code8:
+            with code8_stage("public-wanxiang-download", True, identity=candidate_hash):
+                phase("public-setup", setup_resources=True, fresh_download=True, code8=True)
+        with code8_stage("candidate-offline-typing", code8, identity=candidate_hash):
+            phase("verify", setup_resources=candidate_split and not code8, code8=code8)
+            inactive()
+        if code8:
+            with code8_stage("explicit-private-input", True, identity=candidate_hash):
+                initial = learning_store()
+                phase("private-input", code8=True)
+                inactive()
+                ops.require(learning_store() == initial, "RELEASE_CODE8_PRIVATE_INPUT_WROTE_LEARNING")
+            with code8_stage("ordinary-input-learning-control", True, identity=candidate_hash):
+                phase("ordinary-input", code8=True)
+                inactive()
+                ops.require(learning_payload(learning_store()) != learning_payload(initial),
+                            "RELEASE_CODE8_ORDINARY_INPUT_NO_LEARNING")
+            with code8_stage("signed-shift-and-expanded-candidate-ui", True, identity=candidate_hash):
+                phase("input-ui", code8=True)
+                inactive()
+            with code8_stage("custom-yaml-import-and-typing", True, identity=candidate_hash):
+                seed_custom_yaml()
+                phase("yaml-import", custom_yaml=True, code8=True)
+                inactive()
+                selected = custom_slot()
+        with code8_stage("reboot-and-data", code8, identity=candidate_hash):
+            before_boot = snapshot("before-reboot")
+            if legacy_reference is not None:
+                require_legacy_rime_preserved(legacy_reference, before_boot)
+            boot_before = shell("cat", "/proc/sys/kernel/random/boot_id")
+            adb("reboot")
+            adb("wait-for-device", timeout=120)
+            deadline = time.monotonic() + 150
+            while time.monotonic() < deadline:
+                if shell("getprop", "sys.boot_completed", check=False) == "1":
+                    break
+                time.sleep(2)
+            else:
+                raise ops.ReleaseError("RELEASE_REBOOT_TIMEOUT")
+            root()
+            boot_after = shell("cat", "/proc/sys/kernel/random/boot_id")
+            ops.require(boot_after != boot_before, "RELEASE_REBOOT_NOT_REAL")
+            if code8:
+                shell("input", "keyevent", "82")
+                unlock_deadline = time.monotonic() + 45
+                while time.monotonic() < unlock_deadline:
+                    state = subprocess.run(["adb", "shell", "-T", "am get-started-user-state 0"],
+                                           timeout=5, capture_output=True)
+                    if state.returncode == 0 and state.stdout.strip() == b"RUNNING_UNLOCKED" and not state.stderr:
+                        break
+                    time.sleep(1)
+                else:
+                    raise ops.ReleaseError("RELEASE_CODE8_USER_LOCKED")
+                verified_installed_apk(candidate_hash)
+                ops.require(custom_slot() == selected, "RELEASE_CODE8_CUSTOM_SELECTION_AFTER_REBOOT")
+            after_boot = snapshot("after-reboot")
+            if legacy_reference is not None:
+                require_legacy_rime_preserved(legacy_reference, after_boot, after_reboot=True)
+            ops.require(after_boot == before_boot, "RELEASE_REBOOT_DATA_CHANGED")
+            if not code8:
+                shell("input", "keyevent", "82")
+        with code8_stage("offline-input-after-reboot", code8, identity=candidate_hash):
+            phase("rebooted", code8=code8)
+        if code8:
+            with code8_stage("custom-yaml-typing-after-reboot", True, identity=candidate_hash):
+                phase("yaml-rebooted", code8=True)
         ops.write_json(RESULTS / "acceptance.json", {
             "api": args.api, "source_sha": record["source_sha"], "apk_sha256": record["apk_sha256"],
             "certificate_sha256": ops.CERTIFICATE,
@@ -578,6 +757,17 @@ def main():
             "data": "nonempty real userdb and preferences unchanged across install and reboot",
             "explicit_preferences": "Light theme and disabled Sup preserved",
             "real_reboot": True, "result": "passed",
+            **({
+                "baseline_apk_sha256": STABLE_CODE5_SHA256,
+                "driver_apk_sha256": ops.file_sha(prepared / "app-debug.apk"),
+                "instrumentation_apk_sha256": ops.file_sha(prepared / "app-debug-androidTest.apk"),
+                "public_wanxiang_download": True,
+                "shift_unselected_and_partial_and_expanded_tap": True,
+                "custom_yaml_activated_and_used_after_reboot": True,
+                "explicit_private_learning_unchanged_with_positive_control": True,
+                "installed_signed_apk_hash_confirmed_after_upgrade_and_reboot": True,
+                "phase_log_sha256": ops.file_sha(RESULTS / "code8-phases.jsonl"),
+            } if code8 else {}),
         })
         print("PASS: SIGNED_APK_INSTALL_INPUT_UPGRADE_DATA_AND_REBOOT", flush=True)
     except Exception as failure:

@@ -386,7 +386,7 @@ class Diagnostics(unittest.TestCase):
             if args == ("cat", "/proc/sys/kernel/random/boot_id"):
                 return next(boot_ids)
             return ""
-        def phase(name, *, setup_resources=False):
+        def phase(name, *, setup_resources=False, code8=False):
             order.append(name + "-setup" if setup_resources else name)
             if failure is not None and name == "verify":
                 raise failure
