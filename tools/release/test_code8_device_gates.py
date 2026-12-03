@@ -155,3 +155,10 @@ class Code8Gates(unittest.TestCase):
 
     def test_custom_selection_change_on_reboot_prevents_pass(self):
         self.exercise_strict_main(yaml_persists=False)
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    from run_with_timeout import guard_script
+    guard_script(__file__)
+    unittest.main()
