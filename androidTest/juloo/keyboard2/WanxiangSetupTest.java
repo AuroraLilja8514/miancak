@@ -72,8 +72,16 @@ public final class WanxiangSetupTest
 
   static void installSignedAppFromNetwork(Context driver, UiDevice device, String pkg) throws Exception
   {
+    installSignedAppFromNetwork(driver, device, pkg, false);
+  }
+
+  static void installSignedAppFromNetwork(Context driver, UiDevice device, String pkg,
+      boolean requireFreshDownload) throws Exception
+  {
     openSetup(driver, device, pkg);
-    if (!ready(driver, device, pkg, 1)) download(driver, device, pkg);
+    boolean wasReady = ready(driver, device, pkg, 1);
+    if (requireFreshDownload) assertFalse("Existing resources would bypass public download", wasReady);
+    if (!wasReady) download(driver, device, pkg);
     device.pressBack();
   }
 
@@ -249,7 +257,7 @@ public final class WanxiangSetupTest
     choose(device, model);
   }
 
-  private static void choose(UiDevice device, String name)
+  static void choose(UiDevice device, String name)
   {
     UiObject2 file = device.wait(Until.findObject(By.text(name)), 5000);
     if (file == null)
