@@ -2,17 +2,21 @@
 
 ## 简体中文快速设置
 
+**当前下载状态（2026-12-05）：** 上游已移除 v0.3.4 Debug Preview 2 固定的语法模型（资产 `763629573`），首次联网安装会失败。当前 LTS 发布页的同名 `.gram` 是不同文件，无法通过这个 APK 的校验。已就绪的本机资源可以继续离线使用，请勿为了重试而删除；只有先前保存且与下表大小、SHA-256 完全一致的原版文件才可用于手动安装。正式版 v0.3.2 不受这次资源变更影响。
+
 1. 打开 MIANCAK，在启动页顶部或应用内设置找到**万象中文输入**。
 2. 点**下载安装（…）**。应用会下载并校验万象 Base 和离线语法模型（合计约 417 MB），再准备中文输入。已有匹配资源时，无需重复下载。
 3. 看到「中文输入资源已就绪」后，用键盘的语言键切换到中文。此后无需联网即可输入。
 
 建议使用稳定的 Wi‑Fi，并留在**万象中文输入**页面直到资源就绪。如果资源已下载并校验、等待安装，只需返回该页继续。
 
-如果应用无法下载，请选择**从已校验的文件安装**。先选[万象 Base v18.1.13 ZIP](https://github.com/amzxyz/rime-wanxiang/releases/download/v18.1.13/rime-wanxiang-base.zip)，再选 `wanxiang-lts-zh-hans.gram`（不是 `.dlm`）。不要选择每日构建（nightly）的同名 ZIP；文件名相同也不代表版本匹配。两份文件必须符合下表所列的大小和 SHA-256。
+如果已有旧版精确匹配的语法模型，可以选择**从已校验的文件安装**。先选[万象 Base v18.1.13 ZIP](https://github.com/amzxyz/rime-wanxiang/releases/download/v18.1.13/rime-wanxiang-base.zip)，再选 `wanxiang-lts-zh-hans.gram`（不是 `.dlm`）。不要选择每日构建（nightly）的同名 ZIP；文件名相同也不代表版本匹配。两份文件必须符合下表所列的大小和 SHA-256。
 
 The 0.3.4 candidate keeps MIANCAK's engine, all pinned Wanxiang Lua and runtime configuration, the small compatibility vocabulary, and the original licenses in the APK. Setup downloads the remaining Wanxiang Base data and the Simplified Chinese grammar. The frozen v0.3.3 APK contains the earlier grammar and the full Base.
 
 ## Set up Chinese input
+
+**Download status (2026-12-05):** The pinned upstream grammar asset is no longer available. Debug Preview 2 cannot complete first-time online setup; the LTS file now listed under the same name does not pass this APK’s verification. Existing verified installations remain usable offline. The manual steps require a previously saved copy that matches the exact pin below.
 
 Open **Wanxiang Chinese input** at the top of the launcher or in MIANCAK Settings. If the exact pack is already installed, the screen reports ready and skips transfer. Otherwise tap **Download and install** once. MIANCAK downloads both files (416,983,665 bytes), verifies them and prepares offline Chinese input. English and literal input work on a fresh install before setup. If the earlier verified pack is present, Chinese input can continue offline while the new download is unavailable, in progress or cancelled. After the resource check and first compilation complete, use the keyboard language key to switch to Chinese. Ordinary typing and later restarts use local files.
 
