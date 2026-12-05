@@ -10,15 +10,16 @@ from pathlib import Path
 import shutil
 
 from apk_asset_inventory import MANAGED_RIME, wanxiang_apk_files, wanxiang_delivered_files
-from prepare_wanxiang import LOCK, ROOT, sha256
+from prepare_wanxiang import LOCK, RELEASE_DOWNLOADS, ROOT, sha256
 
 
 def resource(spec):
-    repo = spec["repository"].removeprefix("https://github.com/")
-    if repo not in ("amzxyz/rime-wanxiang", "amzxyz/rime-wanxiang-data"):
-        raise ValueError("Unexpected Wanxiang distribution repository")
-    return {"url": f"https://api.github.com/repos/{repo}/releases/assets/{spec['asset_id']}",
-            "bytes": spec["bytes"], "sha256": spec["sha256"]}
+    # Only the two reviewed upstream release paths may become app requests.
+    # The LTS file can change upstream; the APK still pins its exact bytes.
+    url = RELEASE_DOWNLOADS.get(spec["repository"])
+    if url is None or spec["url"] != url:
+        raise ValueError("Unexpected Wanxiang distribution source")
+    return {"url": url, "bytes": spec["bytes"], "sha256": spec["sha256"]}
 
 
 def delivery_plan(lock, overlays):

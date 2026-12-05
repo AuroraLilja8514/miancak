@@ -30,6 +30,38 @@ public final class WanxiangInstallTest
   private static final byte[] OVERLAY = bytes("managed configuration");
   private static final byte[] MODEL = bytes("fixed grammar");
 
+  @Test public void reviewedNamedPathsStayBoundToTheirOwnArtifact() throws Exception
+  {
+    String base = "https://github.com/amzxyz/rime-wanxiang/releases/download/v18.1.13/rime-wanxiang-base.zip";
+    String model = "https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram";
+    assertEquals(base, new WanxiangInstall.Artifact(entry(DICT).put("url", base), "rime-wanxiang").url);
+    assertEquals(model, new WanxiangInstall.Artifact(entry(MODEL).put("url", model), "rime-wanxiang-data").url);
+    for (String url : new String[]{base, model + "?suffix=1", model.replace("https:", "http:"),
+        model.replace("github.com", "example.org"), model.replace(".gram", ".dlm")})
+      assertThrows(org.json.JSONException.class, () ->
+          new WanxiangInstall.Artifact(entry(MODEL).put("url", url), "rime-wanxiang-data"));
+    assertThrows(org.json.JSONException.class, () ->
+        new WanxiangInstall.Artifact(entry(DICT).put("url", model), "rime-wanxiang"));
+  }
+
+  @Test public void baseFailureAfterVerifiedModelKeepsEarlierPackAndCleansStage() throws Exception
+  {
+    Fixture fixture = new Fixture(baseZip(null));
+    File earlier = fixture.writeEarlierPack(bytes("earlier locked grammar"));
+    WanxiangInstall install = fixture.open();
+    List<WanxiangInstall.Artifact> attempts = new ArrayList<>();
+    assertThrows(IOException.class, () -> install.prepare(spec -> {
+      attempts.add(spec);
+      if (spec == install.model) return new ByteArrayInputStream(MODEL);
+      throw new IOException("Base temporarily unavailable");
+    }, fixture::asset, n -> {}, () -> {}));
+    assertEquals(List.of(install.model, install.base), attempts);
+    assertFalse(fixture.target.exists());
+    assertFalse(fixture.pending.exists());
+    assertEquals(earlier, RimeData.previousBundle(fixture.target));
+    fixture.assertRetained();
+  }
+
   @Test public void publishesOnlyAfterValidationAndReusesTheExactPreviousInstall() throws Exception
   {
     Fixture fixture = new Fixture(baseZip(null));

@@ -73,8 +73,12 @@ final class WanxiangInstall
       super(spec);
       url = spec.getString("url");
       String prefix = "https://api.github.com/repos/amzxyz/" + repository + "/releases/assets/";
-      if (bytes == 0 || !url.startsWith(prefix) || !url.substring(prefix.length()).matches("[1-9][0-9]{0,19}"))
-        throw new JSONException("Invalid locked asset ID");
+      boolean numeric = url.startsWith(prefix) && url.substring(prefix.length()).matches("[1-9][0-9]{0,19}");
+      boolean named = repository.equals("rime-wanxiang")
+          ? url.equals("https://github.com/amzxyz/rime-wanxiang/releases/download/v18.1.13/rime-wanxiang-base.zip")
+          : repository.equals("rime-wanxiang-data") &&
+            url.equals("https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram");
+      if (bytes == 0 || (!numeric && !named)) throw new JSONException("Invalid locked asset source");
     }
   }
 

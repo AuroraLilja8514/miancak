@@ -25,7 +25,7 @@ clean and overwrite sequences on the available Android target.
 ### Bundled-to-split overwrite fixture
 
 This same-manifest fixture uses the earlier grammar on both APKs. Keep it on
-the matching source checkpoint. The candidate with asset `763629573` changes
+the matching source checkpoint. The current replacement candidate with asset `830966526` changes
 the resource manifest. On that candidate, test an earlier installed pack before
 refresh, with the new endpoint unavailable, after interruption and after
 successful activation. Verify actual earlier Chinese input until activation,
@@ -118,10 +118,10 @@ ready message can also follow a retained-data recovery. See the
 [source lock](../native/sources.lock.json), [CMake flags](../native/CMakeLists.txt)
 and [pinned loader](https://github.com/lotem/librime-octagram/blob/57d18b9f58e5284bd891d559f6bdd16cf60341e9/src/gram_db.cc#L13-L48).
 
-After successful setup, the split candidate installs model asset `763629573`
+After successful setup, the current split candidate installs model asset `830966526`
 under credential-protected `files/rime/shared-<manifest-sha256>/wanxiang-lts-zh-hans.gram`.
 Derive the directory from the tested APK's Rime manifest. Verify the digest from
-that APK's [resource pin](../native/wanxiang.lock.json). The frozen bundled
+that APK's `assets/rime/delivery.json`. Debug Preview 2 used the separate, now-retired asset `763629573`. The frozen bundled
 APK instead copies earlier asset `747939897` from its packaged `assets/rime/`
 under `shared-0145043eedcb191eab8eaa70cee72e5850ca047eb333beff19568736880e10e3`.
 The active selection can use a different validated shared directory. Use a fresh

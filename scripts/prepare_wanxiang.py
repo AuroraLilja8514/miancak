@@ -17,6 +17,11 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "native/wanxiang.lock.json"
 
+RELEASE_DOWNLOADS = {
+    "https://github.com/amzxyz/rime-wanxiang": "https://github.com/amzxyz/rime-wanxiang/releases/download/v18.1.13/rime-wanxiang-base.zip",
+    "https://github.com/amzxyz/rime-wanxiang-data": "https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram",
+}
+
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -45,11 +50,14 @@ class ReleaseAssetRedirect(urllib.request.HTTPRedirectHandler):
 
 def open_source(spec):
     url = spec["url"]
-    if not url.startswith("https://api.github.com/"):
+    origin = spec.get("repository")
+    if origin is None:
+        # Raw, pinned source notices have no release-asset repository field.
         return urllib.request.urlopen(url, timeout=60)
-    repository = spec["repository"].removeprefix("https://github.com/")
-    if (repository not in {"amzxyz/rime-wanxiang", "amzxyz/rime-wanxiang-data"}
-            or url != f"https://api.github.com/repos/{repository}/releases/assets/{spec['asset_id']}"):
+    named = RELEASE_DOWNLOADS.get(origin)
+    repository = origin.removeprefix("https://github.com/")
+    if named is None or (url != named and
+            url != f"https://api.github.com/repos/{repository}/releases/assets/{spec['asset_id']}"):
         raise ValueError("Unexpected release asset endpoint")
     request = urllib.request.Request(url, headers={"Accept": "application/octet-stream", "Accept-Encoding": "identity",
                                                     "User-Agent": "MIANCAK-build-resource-preparation"})

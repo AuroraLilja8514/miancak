@@ -7,7 +7,7 @@ import java.io.InterruptedIOException;
 import java.net.URL;
 import javax.net.ssl.HttpsURLConnection;
 
-/** Anonymous downloads from the APK's fixed asset IDs and GitHub's release CDN. */
+/** Anonymous downloads from the APK's reviewed upstream paths and GitHub's release CDN. */
 final class WanxiangDownload
 {
   static InputStream open(WanxiangInstall.Artifact artifact, long deadline) throws IOException

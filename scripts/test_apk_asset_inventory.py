@@ -5,6 +5,7 @@ from pathlib import Path
 import unittest
 import zipfile
 import apk_asset_inventory as inventory
+from prepare_rime_delivery import delivery_plan
 
 
 class ApkAssetInventoryTest(unittest.TestCase):
@@ -106,11 +107,27 @@ class ApkAssetInventoryTest(unittest.TestCase):
         self.assertGreater(result["zip_overhead_and_alignment_bytes"], 0)
         self.assertEqual(result["zip_payload_bytes"] + result["zip_overhead_and_alignment_bytes"], result["apk_bytes"])
 
+    def test_delivery_uses_only_the_two_reviewed_named_downloads(self):
+        root = Path(__file__).resolve().parents[1]
+        lock = json.loads((root / "native/wanxiang.lock.json").read_text())
+        plan = delivery_plan(lock, {})
+        self.assertEqual(plan["base"]["url"], "https://github.com/amzxyz/rime-wanxiang/releases/download/v18.1.13/rime-wanxiang-base.zip")
+        self.assertEqual(plan["model"]["url"], "https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram")
+        for name in ("base", "model"):
+            self.assertEqual(plan[name]["bytes"], lock[name]["bytes"])
+            self.assertEqual(plan[name]["sha256"], lock[name]["sha256"])
+        for url in (plan["base"]["url"], plan["model"]["url"] + "?changed=1",
+                    "https://api.github.com/repos/amzxyz/rime-wanxiang-data/releases/assets/830966526",
+                    "https://example.com/wanxiang-lts-zh-hans.gram"):
+            altered = {**lock, "model": {**lock["model"], "url": url}}
+            with self.subTest(url=url), self.assertRaisesRegex(ValueError, "distribution source"):
+                delivery_plan(altered, {})
+
     def test_real_lock_still_declares_full_base_and_one_original_model(self):
         lock = json.loads((Path(__file__).resolve().parents[1] / "native/wanxiang.lock.json").read_text())
         self.assertEqual(len(lock["files"]), 80)
-        self.assertEqual(lock["model"]["bytes"], 390786092)
-        self.assertEqual(lock["model"]["sha256"], "e9ddd501b7d536bc5ea1346f8f900ae49a719a05be349e0a17cb27e717143ca5")
+        self.assertEqual(lock["model"]["bytes"], 382250028)
+        self.assertEqual(lock["model"]["sha256"], "f01ab9c6343840d5e0a65f1397e1150e6d82a4c4521070a5264dfd7d59fe6aa7")
 
 
 if __name__ == "__main__":
