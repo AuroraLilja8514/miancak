@@ -17,7 +17,10 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "native/wanxiang.lock.json"
 
+MODEL_ARCHIVE_REPOSITORY = "https://github.com/skyrocketingHong/FuyaoRime"
+
 RELEASE_DOWNLOADS = {
+    MODEL_ARCHIVE_REPOSITORY: "https://github.com/skyrocketingHong/FuyaoRime/releases/download/v20261205/fuyaorime-20261205.zip",
     "https://github.com/amzxyz/rime-wanxiang": "https://github.com/amzxyz/rime-wanxiang/releases/download/v18.1.13/rime-wanxiang-base.zip",
     "https://github.com/amzxyz/rime-wanxiang-data": "https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram",
 }
@@ -55,9 +58,10 @@ def open_source(spec):
         # Raw, pinned source notices have no release-asset repository field.
         return urllib.request.urlopen(url, timeout=60)
     named = RELEASE_DOWNLOADS.get(origin)
+    numeric = spec.get("asset_id")
     repository = origin.removeprefix("https://github.com/")
     if named is None or (url != named and
-            url != f"https://api.github.com/repos/{repository}/releases/assets/{spec['asset_id']}"):
+            (numeric is None or url != f"https://api.github.com/repos/{repository}/releases/assets/{numeric}")):
         raise ValueError("Unexpected release asset endpoint")
     request = urllib.request.Request(url, headers={"Accept": "application/octet-stream", "Accept-Encoding": "identity",
                                                     "User-Agent": "MIANCAK-build-resource-preparation"})
@@ -83,6 +87,40 @@ def fetch(spec, target):
                 output.write(data)
         if total != spec["bytes"] or sha256(temporary) != spec["sha256"]:
             raise ValueError("Downloaded distribution checksum mismatch")
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
+
+
+def fetch_model(model, transport, cache):
+    target = cache / f"model-{model['asset_id']}" / model["filename"]
+    if target.is_file():
+        # fetch has a fail-closed verified-cache branch; it makes no request here.
+        return fetch(model, target)
+    if (transport.get("repository") != MODEL_ARCHIVE_REPOSITORY or transport["member"] != model["filename"] or
+            transport["member"] != "wanxiang-lts-zh-hans.gram"):
+        raise ValueError("Unexpected Wanxiang grammar member")
+    snapshot = fetch(transport, cache / ("grammar-archive-" + transport["sha256"] + ".zip"))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + ".partial")
+    try:
+        with zipfile.ZipFile(snapshot) as archive:
+            entries = archive.infolist()
+            selected = [item for item in entries if item.filename == transport["member"]]
+            if len(entries) > 512 or len(selected) != 1 or selected[0].is_dir() or selected[0].file_size != model["bytes"]:
+                raise ValueError("Invalid dated grammar archive member")
+            with archive.open(selected[0]) as source, temporary.open("xb") as output:
+                digest = hashlib.sha256()
+                total = 0
+                for data in iter(lambda: source.read(1024 * 1024), b""):
+                    total += len(data)
+                    if total > model["bytes"]:
+                        raise ValueError("Grammar exceeds locked size")
+                    digest.update(data)
+                    output.write(data)
+                if total != model["bytes"] or digest.hexdigest() != model["sha256"]:
+                    raise ValueError("Archived grammar checksum mismatch")
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)
@@ -162,7 +200,7 @@ def prepare(assets, sources, *, include_model=True):
     shutil.rmtree(stock)
     if include_model:
         pin = spec["model"]
-        model = fetch(pin, cache / f"model-{pin['asset_id']}" / pin["filename"])
+        model = fetch_model(pin, spec["model_archive"], cache)
         target = data / pin["filename"]
         # The opt-in host fixture can share these immutable cache bytes.
         try:

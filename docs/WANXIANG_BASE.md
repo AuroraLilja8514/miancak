@@ -13,11 +13,11 @@ The Android minimum remains API 33 and runtime acceptance targets API 35+.
 - Repository commit: `9704d41ee6e52bac3f66618a267826d360aa64ee`.
 - `rime-wanxiang-base.zip`, asset `746092731`, 26,197,573 bytes,
   SHA-256 `2a94c48aa51eab2de20b4fdc89e065c05c828875b2bb3336a680f7c140ef088d`.
-- The current candidate pins [LTS grammar asset 830966526](https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram), `wanxiang-lts-zh-hans.gram`, 382,250,028 bytes,
+- The current candidate pins the exact bytes of retired LTS grammar asset 830966526, `wanxiang-lts-zh-hans.gram`, 382,250,028 bytes,
   SHA-256 `f01ab9c6343840d5e0a65f1397e1150e6d82a4c4521070a5264dfd7d59fe6aa7`. Debug Preview 2 pinned the now-retired asset `763629573`.
 - The frozen bundled build still uses asset `747939897`, 407,160,876 bytes,
   SHA-256 `d4f64356231764ff27b79c9b0db79cd9d665013464cf5544e2fbd9a71e0f1c5a`.
-  Each build checks its own pinned size and digest; the replacement candidate uses the reviewed named release downloads.
+  Each build checks its own pinned size and digest; the replacement candidate uses the named Base and [dated wrapper](https://github.com/skyrocketingHong/FuyaoRime/releases/download/v20261205/fuyaorime-20261205.zip), never the moving LTS URL. Both the wrapper and extracted grammar have separate size and SHA-256 pins.
 
 The former `amzxyz/RIME-LMDG` URL redirects to `amzxyz/rime-wanxiang-data`.
 Base and model data carry CC BY 4.0 attribution. The model repository's

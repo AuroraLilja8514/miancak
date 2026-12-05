@@ -80,7 +80,7 @@ class WanxiangPreparationTest(unittest.TestCase):
         self.assertFalse(any("wanxiang_pro" in n or "wanxiang_lite" in n or "wanxiang_pure" in n for n in names))
 
     def test_reviewed_release_endpoint_requests_binary_without_credentials(self):
-        spec = json.loads(w.LOCK.read_text())["model"]
+        spec = json.loads(w.LOCK.read_text())["model_archive"]
         with patch.object(w.urllib.request, "build_opener") as build:
             w.open_source(spec)
             request = build.return_value.open.call_args.args[0]
@@ -91,6 +91,35 @@ class WanxiangPreparationTest(unittest.TestCase):
             self.assertIsNone(request.get_header("Authorization"))
         with self.assertRaises(ValueError):
             w.open_source({**spec, "url": spec["url"] + "?mutable=1"})
+
+    def test_dated_model_unpack_rejects_archive_and_grammar_mismatches(self):
+        def spec(payload):
+            return dict(bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest())
+        name = "wanxiang-lts-zh-hans.gram"
+        payload = b"synthetic grammar"
+        model = dict(spec(payload), asset_id=42, filename=name)
+        for case in ("correct", "wrong archive hash", "wrong member hash", "missing member"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w") as archive:
+                    archive.writestr("../ignored.sh", b"ignored")
+                    archive.writestr("different.gram" if case == "missing member" else name,
+                                     bytes(len(payload)) if case == "wrong member hash" else payload)
+                wire = buf.getvalue()
+                transport = dict(spec(wire if case != "wrong archive hash" else bytes(len(wire))),
+                                 member=name, url=w.RELEASE_DOWNLOADS[w.MODEL_ARCHIVE_REPOSITORY],
+                                 repository=w.MODEL_ARCHIVE_REPOSITORY)
+                with patch.object(w, "open_source", return_value=io.BytesIO(wire)):
+                    if case == "correct":
+                        file = w.fetch_model(model, transport, root)
+                        self.assertEqual(file.read_bytes(), payload)
+                        self.assertFalse((root / "ignored.sh").exists())
+                    else:
+                        with self.assertRaises(ValueError):
+                            w.fetch_model(model, transport, root)
+                        self.assertFalse((root / "model-42" / name).exists())
+                        self.assertFalse(list(root.rglob("*.partial")))
 
     def test_private_schema_has_no_lua_writer_pipeline(self):
         source = (w.ROOT / "native/wanxiang/miancak_pinyin_private.schema.yaml").read_text()

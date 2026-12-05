@@ -62,6 +62,137 @@ public final class WanxiangInstallTest
     fixture.assertRetained();
   }
 
+  @Test public void declaredMismatchIsAnIntegrityFailureButMissingAssetIsUnavailable() throws Exception
+  {
+    Fixture fixture = new Fixture(baseZip(null));
+    File earlier = fixture.writeEarlierPack(bytes("earlier locked grammar"));
+    assertThrows(WanxiangInstall.IntegrityFailure.class, () -> fixture.prepare(spec ->
+        WanxiangDownload.open(mockAsset(200, spec.bytes - 1), spec.bytes, System.nanoTime() + TimeUnit.SECONDS.toNanos(30))));
+    IOException missing = assertThrows(IOException.class, () -> fixture.prepare(spec ->
+        WanxiangDownload.open(mockAsset(404, -1), spec.bytes, System.nanoTime() + TimeUnit.SECONDS.toNanos(30))));
+    assertFalse(missing instanceof WanxiangInstall.IntegrityFailure);
+    assertTrue(missing.getMessage().contains("HTTP 404"));
+    assertFalse(fixture.target.exists());
+    assertFalse(fixture.pending.exists());
+    assertEquals(earlier, RimeData.previousBundle(fixture.target));
+    fixture.assertRetained();
+  }
+
+  private static java.net.URL mockAsset(int status, long size) throws IOException
+  {
+    return new java.net.URL(null, "https://github.com/", new java.net.URLStreamHandler() {
+      @Override protected java.net.URLConnection openConnection(java.net.URL url)
+      {
+        return new javax.net.ssl.HttpsURLConnection(url) {
+          @Override public int getResponseCode() { return status; }
+          @Override public long getContentLengthLong() { return size; }
+          @Override public java.io.InputStream getInputStream() { throw new AssertionError("Unexpected body read"); }
+          @Override public void disconnect() {}
+          @Override public void connect() {}
+          @Override public boolean usingProxy() { return false; }
+          @Override public String getCipherSuite() { return null; }
+          @Override public java.security.cert.Certificate[] getLocalCertificates() { return null; }
+          @Override public java.security.cert.Certificate[] getServerCertificates() { return null; }
+        };
+      }
+    });
+  }
+
+  private static final String GRAM = "wanxiang-lts-zh-hans.gram";
+  private static final String DATED_ZIP =
+      "https://github.com/skyrocketingHong/FuyaoRime/releases/download/v20261205/fuyaorime-20261205.zip";
+
+  private static byte[] gramZip(String name, byte[] payload, boolean duplicate) throws IOException
+  {
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    try (ZipOutputStream zip = new ZipOutputStream(output))
+    {
+      member(zip, "../ignored.sh", STOCK);
+      member(zip, name, payload);
+      if (duplicate) member(zip, "x" + name.substring(1), payload);
+    }
+    byte[] result = output.toByteArray();
+    if (duplicate)
+    {
+      byte[] alias = bytes("x" + name.substring(1));
+      for (int i = 0; i <= result.length - alias.length; i++)
+        if (java.util.Arrays.equals(result, i, i + alias.length, alias, 0, alias.length))
+          result[i] = (byte)name.charAt(0);
+    }
+    return result;
+  }
+
+  @Test public void onlineWrapperIsVerifiedBeforeUseAndManualKeepsAcceptingPlainGrammar() throws Exception
+  {
+    byte[] zip = gramZip(GRAM, MODEL, false);
+    Fixture fixture = new Fixture(baseZip(null), zip);
+    File earlier = fixture.writeEarlierPack(STOCK);
+    WanxiangInstall install = fixture.open();
+    assertEquals(zip.length + fixture.archive.length, install.downloadBytes);
+    assertEquals(MODEL.length + fixture.archive.length, install.transferBytes);
+    assertTrue(install.downloadRequiredBytes >= zip.length + MODEL.length + WanxiangInstall.BUILD_RESERVE);
+    List<Long> progress = new ArrayList<>();
+    List<String> requests = new ArrayList<>();
+    try (WanxiangInstall.Staged stage = install.prepareDownload(spec -> {
+      requests.add(spec.url);
+      if (spec == install.base)
+      {
+        assertFalse(Files.exists(fixture.pending.toPath().resolve("grammar-archive-" + hash(zip) + ".part")));
+        return new ByteArrayInputStream(fixture.archive);
+      }
+      assertEquals(DATED_ZIP, spec.url);
+      return new ByteArrayInputStream(zip);
+    }, fixture::asset, progress::add, () -> {}, System.nanoTime() + TimeUnit.SECONDS.toNanos(30)))
+    {
+      assertArrayEquals(MODEL, read(new File(fixture.pending, "shared"), GRAM));
+      assertTrue(Files.notExists(fixture.pending.toPath().resolve("ignored.sh")));
+      assertEquals(earlier, RimeData.previousBundle(fixture.target));
+    }
+    assertEquals(List.of(DATED_ZIP, install.base.url), requests);
+    assertEquals(Long.valueOf(install.downloadBytes), progress.get(progress.size()-1));
+    try (WanxiangInstall.Staged stage = fixture.stage(install, new ArrayList<>()))
+    { stage.activate(paths -> assertArrayEquals(MODEL, read(paths.shared, GRAM))); }
+    fixture.assertRetained();
+  }
+
+  @Test public void invalidAndInterruptedWrappersLeaveTheEarlierPack() throws Exception
+  {
+    byte[] zip = gramZip(GRAM, MODEL, false);
+    byte[] corrupt = zip.clone(); corrupt[corrupt.length - 1] ^= 1;
+    byte[] wrongMember = gramZip("different.gram", MODEL, false);
+    byte[] wrongSize = gramZip(GRAM, STOCK, false);
+    byte[] sameSizeWrongGrammar = gramZip(GRAM, new byte[MODEL.length], false);
+    byte[] duplicate = gramZip(GRAM, MODEL, true);
+    for (byte[] wire : new byte[][]{corrupt, wrongMember, wrongSize, sameSizeWrongGrammar, duplicate})
+    {
+      Fixture fixture = new Fixture(baseZip(null), wire == corrupt ? zip : wire);
+      File earlier = fixture.writeEarlierPack(STOCK);
+      WanxiangInstall install = fixture.open();
+      assertThrows(WanxiangInstall.IntegrityFailure.class, () -> install.prepareDownload(spec -> {
+        assertEquals(DATED_ZIP, spec.url);
+        return new ByteArrayInputStream(wire);
+      }, fixture::asset, n -> {}, () -> {}, System.nanoTime() + TimeUnit.SECONDS.toNanos(30)));
+      assertFalse(fixture.pending.exists());
+      assertEquals(earlier, RimeData.previousBundle(fixture.target));
+      fixture.assertRetained();
+    }
+    Fixture fixture = new Fixture(baseZip(null), zip);
+    WanxiangInstall install = fixture.open();
+    try
+    {
+      assertThrows(InterruptedIOException.class, () -> install.prepareDownload(spec -> new ByteArrayInputStream(zip),
+          fixture::asset, n -> Thread.currentThread().interrupt(), () -> {}, System.nanoTime() + TimeUnit.SECONDS.toNanos(30)));
+    }
+    finally { Thread.interrupted(); }
+    assertFalse(fixture.pending.exists());
+    Path partial = fixture.pending.toPath().resolve("grammar-archive-" + hash(zip) + ".part");
+    Files.createDirectory(fixture.pending.toPath());
+    Files.write(partial, new byte[]{zip[0]});
+    install.reclaimInterruptedModel();
+    assertFalse(Files.exists(partial));
+    fixture.assertRetained();
+  }
+
   @Test public void publishesOnlyAfterValidationAndReusesTheExactPreviousInstall() throws Exception
   {
     Fixture fixture = new Fixture(baseZip(null));
@@ -327,23 +458,30 @@ public final class WanxiangInstallTest
     final Path modelPart = pending.toPath().resolve("model-" + hash(MODEL) + ".part");
     final File target;
     final byte[] archive, manifest, plan;
+    final String gram;
     final File previous = new File(root, "existing-deployment");
 
     Fixture(byte[] archive) throws Exception
+    { this(archive, null); }
+
+    Fixture(byte[] archive, byte[] wrapper) throws Exception
     {
       this.archive = archive;
-      JSONObject hashes = new JSONObject(Map.of("wanxiang.dict.yaml", hash(DICT), "test.gram", hash(MODEL),
+      gram = wrapper == null ? "test.gram" : GRAM;
+      JSONObject hashes = new JSONObject(Map.of("wanxiang.dict.yaml", hash(DICT), gram, hash(MODEL),
           "wanxiang_defaults.yaml", hash(STOCK), "lua/data/chaifen.txt", hash(new byte[0])));
       JSONObject overlays = new JSONObject().put("wanxiang_defaults.yaml", entry(STOCK));
       for (String name : new String[]{"default.yaml", "miancak_pinyin.schema.yaml", "miancak_pinyin_private.schema.yaml"})
       { hashes.put(name, hash(OVERLAY)); overlays.put(name, entry(OVERLAY)); }
       manifest = bytes(hashes.toString());
       JSONObject base = entry(archive).put("url", "https://api.github.com/repos/amzxyz/rime-wanxiang/releases/assets/1");
-      JSONObject model = entry(MODEL).put("url", "https://api.github.com/repos/amzxyz/rime-wanxiang-data/releases/assets/2").put("filename", "test.gram");
+      JSONObject model = entry(MODEL).put("url", "https://api.github.com/repos/amzxyz/rime-wanxiang-data/releases/assets/2").put("filename", gram);
       JSONArray dictionary = new JSONArray().put(entry(DICT).put("path", "wanxiang.dict.yaml"))
           .put(entry(new byte[0]).put("path", "lua/data/chaifen.txt"));
-      plan = bytes(new JSONObject().put("format", 1).put("version", "test").put("base", base).put("model", model)
-          .put("files", dictionary).put("overlays", overlays).toString());
+      JSONObject setup = new JSONObject().put("format", 1).put("version", "test").put("base", base).put("model", model)
+          .put("files", dictionary).put("overlays", overlays);
+      if (wrapper != null) setup.put("model_archive", entry(wrapper).put("url", DATED_ZIP).put("member", gram));
+      plan = bytes(setup.toString());
       target = new File(root, "shared-" + hash(manifest));
       Files.createDirectories(user.toPath()); Files.write(new File(user, "learnt-data").toPath(), STOCK);
       Files.createDirectory(previous.toPath()); Files.write(new File(previous, "custom.yaml").toPath(), OVERLAY);
@@ -358,7 +496,7 @@ public final class WanxiangInstallTest
     { return open().prepare(source, this::asset, bytes -> {}, () -> {}); }
     File writeEarlierPack(byte[] earlierModel) throws Exception
     {
-      JSONObject hashes = new JSONObject(new String(manifest, StandardCharsets.UTF_8)).put("test.gram", hash(earlierModel));
+      JSONObject hashes = new JSONObject(new String(manifest, StandardCharsets.UTF_8)).put(gram, hash(earlierModel));
       byte[] earlierManifest = bytes(hashes.toString());
       File earlier = new File(root, "shared-" + hash(earlierManifest));
       Files.createDirectory(earlier.toPath());
@@ -366,7 +504,7 @@ public final class WanxiangInstallTest
       {
         String name = names.next(); File file = new File(earlier, name);
         Files.createDirectories(file.getParentFile().toPath());
-        byte[] data = name.equals("test.gram") ? earlierModel : name.equals("wanxiang.dict.yaml") ? DICT
+        byte[] data = name.equals(gram) ? earlierModel : name.equals("wanxiang.dict.yaml") ? DICT
             : name.equals("lua/data/chaifen.txt") ? new byte[0] : asset(name).readAllBytes();
         Files.write(file.toPath(), data);
       }

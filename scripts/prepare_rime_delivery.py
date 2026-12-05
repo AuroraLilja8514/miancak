@@ -10,12 +10,12 @@ from pathlib import Path
 import shutil
 
 from apk_asset_inventory import MANAGED_RIME, wanxiang_apk_files, wanxiang_delivered_files
-from prepare_wanxiang import LOCK, RELEASE_DOWNLOADS, ROOT, sha256
+from prepare_wanxiang import LOCK, MODEL_ARCHIVE_REPOSITORY, RELEASE_DOWNLOADS, ROOT, sha256
 
 
 def resource(spec):
     # Only the two reviewed upstream release paths may become app requests.
-    # The LTS file can change upstream; the APK still pins its exact bytes.
+    # The original model URL records provenance; a dated wrapper is the transport.
     url = RELEASE_DOWNLOADS.get(spec["repository"])
     if url is None or spec["url"] != url:
         raise ValueError("Unexpected Wanxiang distribution source")
@@ -23,7 +23,13 @@ def resource(spec):
 
 
 def delivery_plan(lock, overlays):
+    archive = lock["model_archive"]
+    member = archive["member"]
+    if (archive.get("repository") != MODEL_ARCHIVE_REPOSITORY or member != lock["model"]["filename"] or
+            member != "wanxiang-lts-zh-hans.gram"):
+        raise ValueError("Unexpected Wanxiang grammar member")
     return {"format": 1, "version": lock["base"]["version"], "base": resource(lock["base"]),
+            "model_archive": {**resource(archive), "member": member},
             "model": {**resource(lock["model"]), "filename": lock["model"]["filename"]},
             "files": [item for item in lock["files"] if item["path"] not in overlays and item["path"] != "default.yaml"],
             "overlays": overlays}

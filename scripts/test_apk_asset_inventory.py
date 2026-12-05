@@ -107,13 +107,19 @@ class ApkAssetInventoryTest(unittest.TestCase):
         self.assertGreater(result["zip_overhead_and_alignment_bytes"], 0)
         self.assertEqual(result["zip_payload_bytes"] + result["zip_overhead_and_alignment_bytes"], result["apk_bytes"])
 
-    def test_delivery_uses_only_the_two_reviewed_named_downloads(self):
+    def test_delivery_locks_exact_base_and_dated_model_transport(self):
         root = Path(__file__).resolve().parents[1]
         lock = json.loads((root / "native/wanxiang.lock.json").read_text())
         plan = delivery_plan(lock, {})
         self.assertEqual(plan["base"]["url"], "https://github.com/amzxyz/rime-wanxiang/releases/download/v18.1.13/rime-wanxiang-base.zip")
         self.assertEqual(plan["model"]["url"], "https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram")
-        for name in ("base", "model"):
+        self.assertEqual(plan["model_archive"]["member"], "wanxiang-lts-zh-hans.gram")
+        self.assertEqual(plan["model_archive"]["bytes"], 390577308)
+        self.assertEqual(plan["model_archive"]["url"], "https://github.com/skyrocketingHong/FuyaoRime/releases/download/v20261205/fuyaorime-20261205.zip")
+        for key, value in (("url", plan["model_archive"]["url"] + "?mutable=1"), ("member", "../wanxiang-lts-zh-hans.gram")):
+            with self.assertRaises(ValueError):
+                delivery_plan({**lock, "model_archive": {**lock["model_archive"], key: value}}, {})
+        for name in ("base", "model", "model_archive"):
             self.assertEqual(plan[name]["bytes"], lock[name]["bytes"])
             self.assertEqual(plan[name]["sha256"], lock[name]["sha256"])
         for url in (plan["base"]["url"], plan["model"]["url"] + "?changed=1",
