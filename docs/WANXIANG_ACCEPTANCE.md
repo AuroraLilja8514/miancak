@@ -20,12 +20,12 @@ clean and overwrite sequences on the available Android target.
 
 ## Post-install resource flow
 
-[Chinese input setup](WANXIANG_SETUP.md) explains the resource split. Both offline first-install paths start with an unused guest and normally enable and select the IME. They require offline direct text, the unavailable Download response, rejection of a corrupt model, and normal DocumentsUI installation from the exact pair in `MIANCAK_WANXIANG_FIXTURE_DIR`. They then check Chinese, Shift, reopen and reboot. The independent Settings-first HTTPS job requires the same offline and corrupt checks, then the actual Download action. Its host stages only the Base and corrupt file. The device goes offline again before Chinese input, reopen and reboot. Record elapsed transfer, unpacking and native compilation separately on Android 15+. Actual runs, interruption and retry remain pending.
+[Chinese input setup](WANXIANG_SETUP.md) explains the resource split. Both offline first-install paths start with an unused guest and normally enable and select the IME. They require offline direct text, the unavailable Download response, rejection of a corrupt model, and normal DocumentsUI installation from the exact pair in `MIANCAK_WANXIANG_FIXTURE_DIR`. They then check Chinese, Shift, reopen and reboot. The independent Settings-first HTTPS job requires the same offline and corrupt checks, then the actual Download action. Its host stages only the Base and corrupt file. Public Download must fetch the dated archive and verify both the archive and the exact grammar inside it. The device goes offline again before Chinese input, reopen and reboot. Record elapsed transfer, unpacking and native compilation separately on Android 15+. Actual runs, interruption and retry remain pending.
 
 ### Bundled-to-split overwrite fixture
 
 This same-manifest fixture uses the earlier grammar on both APKs. Keep it on
-the matching source checkpoint. The candidate with asset `763629573` changes
+the matching source checkpoint. The current replacement candidate with asset `830966526` changes
 the resource manifest. On that candidate, test an earlier installed pack before
 refresh, with the new endpoint unavailable, after interruption and after
 successful activation. Verify actual earlier Chinese input until activation,
@@ -118,10 +118,10 @@ ready message can also follow a retained-data recovery. See the
 [source lock](../native/sources.lock.json), [CMake flags](../native/CMakeLists.txt)
 and [pinned loader](https://github.com/lotem/librime-octagram/blob/57d18b9f58e5284bd891d559f6bdd16cf60341e9/src/gram_db.cc#L13-L48).
 
-After successful setup, the split candidate installs model asset `763629573`
+After successful setup, the current split candidate installs model asset `830966526`
 under credential-protected `files/rime/shared-<manifest-sha256>/wanxiang-lts-zh-hans.gram`.
 Derive the directory from the tested APK's Rime manifest. Verify the digest from
-that APK's [resource pin](../native/wanxiang.lock.json). The frozen bundled
+that APK's `assets/rime/delivery.json`. Debug Preview 2 used the separate, now-retired asset `763629573`. The frozen bundled
 APK instead copies earlier asset `747939897` from its packaged `assets/rime/`
 under `shared-0145043eedcb191eab8eaa70cee72e5850ca047eb333beff19568736880e10e3`.
 The active selection can use a different validated shared directory. Use a fresh
