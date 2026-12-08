@@ -1,0 +1,83 @@
+name: Publish exact MIANCAK UI debug preview 3
+
+# Only the first fast-forward from the exact candidate can publish.
+# It never reads a project signing secret, checks out code, or starts an emulator.
+on:
+  push:
+    branches: [test/publish-miancak-ui-debug-preview-3]
+    paths: [.github/workflows/publish-ui-debug-preview-3.yml]
+permissions: {}
+concurrency:
+  group: miancak-ui-debug-preview-3
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'AuroraLilja8514/miancak' &&
+      github.ref == 'refs/heads/test/publish-miancak-ui-debug-preview-3' &&
+      github.actor_id == '315702774' &&
+      github.event.created == false &&
+      github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: AuroraLilja8514/miancak
+      SOURCE: 61723f22ba0f2e4f3aa0f5d669a8f0c002831638
+      MERGE: 6ef646d0f1caccea04a348abef15abc7106d4c21
+      TREE: 6255310ed3df2adfd2f357541146dac0f3fa817e
+      RUN: '48096667950'
+      ARTIFACT: '16184666222'
+      ARCHIVE_SHA: 98a30dad35d55b501dfebfec9cab116a254405639c516c50ee3d5c881e3b2d2b
+      APK_SHA: 3aa2c899433fc0268b639eff082b579b3dee194f185133c95a9a940e99b8040e
+      APK_SIZE: '42812767'
+      APK: MIANCAK-v0.3.4-UI-debug-preview.3.apk
+      TAG: v0.3.4-debug-preview.3
+    steps:
+      - name: Verify and publish the pinned, debug-signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq -e --arg s "$SOURCE" --arg h "$GITHUB_SHA" '.before == $s and .after == $h and .created == false and .forced == false and .deleted == false' "$GITHUB_EVENT_PATH"
+          gh api "repos/$GH_REPO/git/commits/$GITHUB_SHA" | jq -e --arg s "$SOURCE" '.parents | length == 1 and .[0].sha == $s'
+          for sha in "$SOURCE" "$MERGE"; do
+            gh api "repos/$GH_REPO/git/commits/$sha" | jq -e --arg t "$TREE" '.tree.sha == $t'
+          done
+          gh api "repos/$GH_REPO/actions/runs/$RUN" | jq -e --arg s "$SOURCE" '.head_sha == $s and .head_branch == "test/wanxiang-launcher-zh-punctuation" and .event == "pull_request" and .conclusion == "success" and .run_attempt == 1'
+          gh api "repos/$GH_REPO/actions/runs/$RUN/artifacts" | jq -e --arg id "$ARTIFACT" --arg n "miancak-debug-$MERGE" --arg h "sha256:$ARCHIVE_SHA" 'any(.artifacts[]; (.id | tostring) == $id and .name == $n and .digest == $h and .expired == false)'
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v0.3.2
+          gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name' > "$RUNNER_TEMP/existing-preview-release-tags.txt"
+          if grep -Fxq "$TAG" "$RUNNER_TEMP/existing-preview-release-tags.txt"; then exit 1; fi
+          gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" | jq -e --arg ref "refs/tags/$TAG" 'all(.[]; .ref != $ref)'
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          cd "$work"
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT/zip" > artifact.zip
+          printf '%s  artifact.zip\n' "$ARCHIVE_SHA" | sha256sum -c
+          unzip -p artifact.zip debug/MIANCAK-debug.apk > "$APK"
+          test "$(stat -c %s "$APK")" = "$APK_SIZE"
+          printf '%s  %s\n' "$APK_SHA" "$APK" | tee SHA256SUMS.txt | sha256sum -c
+          cat > notes.md <<'EOF'
+          仅供测试，不是正式版。构建和单元测试已通过，托管 Android 15 模拟器未完成验收。
+
+          - 启动页的 **开启万象输入** 随页面滚动。万象资源就绪且系统已启用 MIANCAK 后，按钮淡出；设置中仍可进入 **万象中文输入**。
+          - 中文键面 C／V／N 右上输入 `《`、`》`、`：`，右下保留 **< > :**；英文键面不变。
+
+          应用名为 **MIANCAK (Debug)**，支持 Android 13 及以上，使用调试签名，可与正式版和 **MIANCAK (Wanxiang Test)** 并存。与此前的 Debug Preview 2 签名不同，无法直接覆盖更新；请勿为试用而卸载已有键盘或清除数据。
+
+          在 **开启万象输入 → 下载安装** 下载固定版本的万象 Base 和离线语法资源（约 417 MB）。本预发布不会替换最新正式版。
+          EOF
+          release_id="$(gh api --method POST "repos/$GH_REPO/releases" -f tag_name="$TAG" -f target_commitish="$SOURCE" -f name='MIANCAK v0.3.4 万象界面调试预览 3' -F draft=true -F prerelease=true -f make_latest=false -F body=@notes.md --jq .id)"
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          gh release upload "$TAG" "$APK" SHA256SUMS.txt --repo "$GH_REPO"
+          gh api "repos/$GH_REPO/releases/$release_id" | jq -e --arg t "$TAG" --arg s "$SOURCE" --arg n "$APK" --arg h "sha256:$APK_SHA" --argjson bytes "$APK_SIZE" '
+            .tag_name == $t and .target_commitish == $s and .draft and .prerelease and
+            (.assets | length == 2) and any(.assets[]; .name == $n and .state == "uploaded" and .size == $bytes and .digest == $h) and
+            any(.assets[]; .name == "SHA256SUMS.txt" and .state == "uploaded")'
+          gh api --method PATCH "repos/$GH_REPO/releases/$release_id" -F draft=false -F prerelease=true -f make_latest=false | jq -e --arg t "$TAG" '.tag_name == $t and .prerelease == true and .draft == false'
+          gh api "repos/$GH_REPO/git/ref/tags/$TAG" | jq -e --arg s "$SOURCE" '.object.type == "commit" and .object.sha == $s'
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v0.3.2
