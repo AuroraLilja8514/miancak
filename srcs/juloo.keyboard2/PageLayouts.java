@@ -12,14 +12,33 @@ public final class PageLayouts
     if (!juloo.keyboard2.input.PageConfig.base(page).equals("zh")) return data;
     KeyValue entry = config.enabled.contains(config.phoneticEntry)
       ? KeyValue.getKeyByName("switch_" + config.phoneticEntry) : null;
+    boolean mainChinese = page.equals("zh");
     return data.mapKeys(key -> {
       if (KeyValue.getKeyByName("space").equals(key.keys[0])) return key.withKeyValue(1, entry);
       if (KeyValue.getKeyByName("k").equals(key.keys[0]))
         return key.withKeyValue(1, KeyValue.layered(KeyValue.getKeyByName("（"), KeyValue.getKeyByName("(")))
           .withKeyValue(2, KeyValue.layered(KeyValue.getKeyByName("）"), KeyValue.getKeyByName(")")));
-      return key;
+      return mainChinese ? chinesePunctuation(key) : key;
     });
   }
+
+  /** Keep the ASCII alternate on the same key without replacing custom corners. */
+  private static KeyboardData.Key chinesePunctuation(KeyboardData.Key key)
+  {
+    KeyValue ascii = key.keys[2]; // NE (top right)
+    if (key.role != KeyboardData.Key.Role.Normal || ascii == null || ascii.getKind() != KeyValue.Kind.Char
+        || key.keyHasFlag(2, KeyboardData.Key.F_LOC) || key.keys[4] != null) return key;
+    char punctuation;
+    switch (ascii.getChar())
+    {
+      case ':': punctuation = '：'; break;
+      case '<': punctuation = '《'; break;
+      case '>': punctuation = '》'; break;
+      default: return key;
+    }
+    return key.withKeyValue(2, KeyValue.makeCharKey(punctuation)).withKeyValue(4, ascii); // SE (bottom right)
+  }
+
   public static KeyboardData base(Resources resources, String page)
   { return base(resources, page, new juloo.keyboard2.input.PageConfig(null, null)); }
   public static KeyboardData base(Resources resources, String page, juloo.keyboard2.input.PageConfig config)
@@ -32,9 +51,9 @@ public final class PageLayouts
     }
     boolean variant = juloo.keyboard2.input.PageConfig.isVariant(page);
     boolean chinese = page.equals("zh_fn");
-    page = juloo.keyboard2.input.PageConfig.base(page);
+    String base = juloo.keyboard2.input.PageConfig.base(page);
     int id;
-    switch (page)
+    switch (base)
     {
       case "zh": case "en": id = R.xml.miancak_qwerty; break;
       case "numeric": id = R.xml.numeric; break;

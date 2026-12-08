@@ -248,22 +248,28 @@ public final class FirstInstallTest
   private void runOneClick(boolean revisit, ConnectivityManager network) throws Exception
   {
     assertTrue("The download fixture requires split resources", WanxiangSetupTest.splitResources(context));
-    if (revisit)
+    if (!revisit)
     {
-      WanxiangSetupTest.assertReadyFromLauncher(context, device, pkg, true);
-      return;
+      WanxiangSetupTest.installFromFreshLauncher(context, device, pkg);
+      launch();
+      // The pack is Ready, but the system IME has not been enabled yet.
+      WanxiangSetupTest.assertLauncherSetupVisibility(false, 15000);
+      openSettings();
+      assertDefaultLayout();
+      WanxiangSetupTest.assertReadyFromSettings(device, pkg);
+      pressBack();
+      object("launcher_enable").click();
+      enableThroughAndroidUi();
     }
-
-    WanxiangSetupTest.installFromFreshLauncher(context, device, pkg);
     launch();
+    // Verification of the pack on a cold reopen can take time. The
+    // maintenance entry remains available in Settings after the shortcut fades.
+    WanxiangSetupTest.assertLauncherSetupVisibility(true, revisit ? 180000 : 15000);
     openSettings();
-    assertDefaultLayout();
     WanxiangSetupTest.assertReadyFromSettings(device, pkg);
+    WanxiangSetupTest.phase("entry-ready-again");
     pressBack();
-    object("launcher_enable").click();
-    enableThroughAndroidUi();
-    launch();
-    selectThroughAndroidPicker(false);
+    selectThroughAndroidPicker(revisit);
     launch();
     focusEditor();
     assertReceiverText("");
@@ -278,8 +284,18 @@ public final class FirstInstallTest
     swipe('c', -1, -1);
     awaitEditor("你好。");
     WanxiangSetupTest.phase("entry-receiver");
+    if (!revisit)
+    {
+      for (char key : new char[]{'c', 'v', 'n'}) swipe(key, 1, -1);
+      for (char key : new char[]{'c', 'v', 'n'}) swipe(key, 1, 1);
+      awaitEditor("你好。《》：<>:");
+      object("miancak_language").click();
+      awaitLanguage("EN");
+      for (char key : new char[]{'c', 'v', 'n'}) swipe(key, 1, -1);
+      awaitEditor("你好。《》：<>:<>:");
+    }
     pressBack();
-    WanxiangSetupTest.assertReadyFromLauncher(context, device, pkg, false);
+    WanxiangSetupTest.assertLauncherSetupVisibility(true, 15000);
   }
 
   private void launch()

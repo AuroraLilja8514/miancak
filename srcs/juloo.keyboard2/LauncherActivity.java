@@ -10,15 +10,18 @@ import android.os.Build.VERSION;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
+import android.os.UserManager;
 import android.provider.Settings;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
+import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.ImageView;
 import java.util.ArrayList;
 import java.util.List;
 import juloo.keyboard2.dict.DictionariesActivity;
+import juloo.keyboard2.input.WanxiangSetup;
 import juloo.keyboard2.R;
 
 public class LauncherActivity extends Activity implements Handler.Callback
@@ -26,15 +29,18 @@ public class LauncherActivity extends Activity implements Handler.Callback
   /** Periodically restart the animations. */
   List<Animatable> _animations;
   Handler _handler;
+  private View setupEntry;
+  private boolean setupEntryHidden;
+  private final Runnable setupObserver = this::updateSetupEntry;
 
   @Override
   public void onCreate(Bundle savedInstanceState)
   {
     super.onCreate(savedInstanceState);
     setContentView(R.layout.launcher_activity);
-    View setup = findViewById(R.id.launcher_wanxiang_setup);
-    setup.setEnabled(getSystemService(android.os.UserManager.class).isUserUnlocked());
-    setup.setOnClickListener(view -> startActivity(new Intent(this, WanxiangSetupActivity.class)));
+    setupEntry = findViewById(R.id.launcher_wanxiang_setup);
+    setupEntry.setOnClickListener(view -> startActivity(new Intent(this, WanxiangSetupActivity.class)));
+    updateSetupEntry();
     // Android 15 enforces edge-to-edge for this activity. Include the IME
     // inset so the real try-here field scrolls above the keyboard as it opens.
     if (VERSION.SDK_INT >= 35)
@@ -75,12 +81,63 @@ public class LauncherActivity extends Activity implements Handler.Callback
   public void onStart()
   {
     super.onStart();
+    WanxiangSetup.observe(setupObserver);
     _animations = new ArrayList<Animatable>();
     _animations.add(find_anim(R.id.launcher_anim_swipe));
     _animations.add(find_anim(R.id.launcher_anim_round_trip));
     _animations.add(find_anim(R.id.launcher_anim_circle));
     _handler.removeMessages(0);
     _handler.sendEmptyMessageDelayed(0, 500);
+  }
+
+  @Override
+  public void onResume()
+  {
+    super.onResume();
+    // Android's keyboard settings may have enabled or disabled this IME.
+    if (getSystemService(UserManager.class).isUserUnlocked()) WanxiangSetup.check(this);
+    updateSetupEntry();
+  }
+
+  @Override
+  public void onStop()
+  {
+    WanxiangSetup.forget(setupObserver);
+    super.onStop();
+  }
+
+  private void updateSetupEntry()
+  {
+    boolean unlocked = getSystemService(UserManager.class).isUserUnlocked();
+    boolean hide = unlocked && WanxiangSetup.status().phase == WanxiangSetup.Phase.READY
+        && isKeyboardEnabled();
+    setupEntry.setEnabled(unlocked && !hide);
+    if (setupEntryHidden == hide) return;
+    setupEntryHidden = hide;
+    setupEntry.animate().cancel();
+    if (hide)
+    {
+      setupEntry.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      setupEntry.animate().alpha(0f).setDuration(180).withEndAction(() -> {
+        if (setupEntryHidden) setupEntry.setVisibility(View.GONE);
+      }).start();
+    }
+    else
+    {
+      setupEntry.setAlpha(1f);
+      setupEntry.setVisibility(View.VISIBLE);
+      setupEntry.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+    }
+  }
+
+  private boolean isKeyboardEnabled()
+  {
+    InputMethodManager manager = getSystemService(InputMethodManager.class);
+    if (manager == null) return false;
+    for (InputMethodInfo method : manager.getEnabledInputMethodList())
+      if (getPackageName().equals(method.getPackageName())
+          && Keyboard2.class.getName().equals(method.getServiceName())) return true;
+    return false;
   }
 
   @Override
