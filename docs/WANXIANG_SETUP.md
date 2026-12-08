@@ -8,7 +8,7 @@
 
 > 以下步骤适用于使用资产 `830966526` 的 0.3.4 候选版本，尚待 Android 15 验收，不适用于 Debug Preview 2。
 
-1. 打开 MIANCAK，在启动页顶部或应用内设置找到**万象中文输入**。
+1. 打开 MIANCAK，在可滚动的启动页点 **开启万象输入**，也可打开应用内设置的 **万象中文输入**。资源就绪且已在 Android 启用 MIANCAK 后，启动页按钮会淡出；设置入口仍可用。
 2. 点**下载安装（…）**。应用会下载万象 Base 和包含原始离线语法文件的日期归档（合计约 417 MB），校验后准备中文输入。联网安装需预留约 1.05 GB 可用空间。已有匹配资源时，无需重复下载。
 3. 看到「中文输入资源已就绪」后，用键盘的语言键切换到中文。此后无需联网即可输入。
 
@@ -22,7 +22,7 @@ The 0.3.4 candidate keeps MIANCAK's engine, all pinned Wanxiang Lua and runtime 
 
 **Download status (2026-12-05):** The upstream grammar asset pinned by Debug Preview 2 (`763629573`) is no longer available. Debug Preview 2 cannot complete first-time online setup; the LTS file now listed under the same name does not pass this APK’s verification. Existing verified installations remain usable offline. Manual installation on that preview requires its previously saved 390,786,092-byte model with SHA-256 `e9ddd501b7d536bc5ea1346f8f900ae49a719a05be349e0a17cb27e717143ca5`, not the replacement below. The instructions below describe the unreleased replacement candidate, pending Android 15 acceptance.
 
-Open **Wanxiang Chinese input** at the top of the launcher or in MIANCAK Settings. If the exact pack is already installed, the screen reports ready and skips transfer. Otherwise tap **Download and install** once. MIANCAK downloads the Base and dated grammar archive (416,774,881 bytes in total), verifies them and prepares offline Chinese input. English and literal input work on a fresh install before setup. If the earlier verified pack is present, Chinese input can continue offline while the new download is unavailable, in progress or cancelled. After the resource check and first compilation complete, use the keyboard language key to switch to Chinese. Ordinary typing and later restarts use local files.
+Open **Enable Wanxiang input** on the scrollable launcher, or **Wanxiang Chinese input** in MIANCAK Settings. The launcher button fades away once the pack is ready and MIANCAK is enabled in Android. The Settings entry remains available. If the exact pack is already installed, the screen reports ready and skips transfer. Otherwise tap **Download and install** once. MIANCAK downloads the Base and dated grammar archive (416,774,881 bytes in total), verifies them and prepares offline Chinese input. English and literal input work on a fresh install before setup. If the earlier verified pack is present, Chinese input can continue offline while the new download is unavailable, in progress or cancelled. After the resource check and first compilation complete, use the keyboard language key to switch to Chinese. Ordinary typing and later restarts use local files.
 
 You can cancel the transfer or leave the screen and return to complete setup. The screen shows separate transfer, unpacking and compilation states. A retry starts a new transfer. An interrupted install never exposes incomplete resources to the engine. Opening **Wanxiang Chinese input** can reclaim an abandoned partial model or grammar archive even while offline. The background check only removes a lone incomplete file for this download from known staging when it can acquire the setup lock immediately. Keep at least 1.05 GB free for one-tap setup. The grammar archive and extracted model briefly coexist; the archive is deleted before downloading Base. Initial Android setup and model load timings still need measurement.
 

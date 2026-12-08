@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:fitsSystemWindows="true" android:focusableInTouchMode="true" android:focusedByDefault="true">
-  <Button android:id="@+id/launcher_wanxiang_setup" style="@style/paragraph" android:text="@string/wanxiang_setup_title" android:layout_width="wrap_content"/>
   <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:fillViewport="true">
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+      <Button android:id="@+id/launcher_wanxiang_setup" style="@style/paragraph" android:text="@string/launcher_wanxiang_enable" android:layout_width="wrap_content"/>
       <TextView style="@style/paragraph" android:text="@string/wanxiang_setup_entry_summary"/>
       <TextView style="@style/paragraph" android:text="@string/launcher_description"/>
       <Button android:id="@+id/launcher_enable" style="@style/paragraph" android:text="@string/launcher_button_imesettings" android:onClick="launch_imesettings" android:layout_width="wrap_content"/>

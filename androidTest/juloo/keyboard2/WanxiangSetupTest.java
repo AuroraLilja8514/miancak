@@ -10,7 +10,10 @@ import android.net.ConnectivityManager;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.os.UserManager;
+import android.view.View;
+import android.view.ViewParent;
 import android.widget.Button;
+import android.widget.ScrollView;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
@@ -46,7 +49,7 @@ public final class WanxiangSetupTest
   static void install(Context context, UiDevice device, boolean fresh, boolean https) throws Exception
   {
     String pkg = context.getPackageName();
-    openSetup(context, device, pkg);
+    openSetup(context, device, pkg, fresh);
     if (!fresh && ready(context, device, pkg, 1))
     { device.pressBack(); return; }
     if (fresh)
@@ -78,7 +81,7 @@ public final class WanxiangSetupTest
   static void installSignedAppFromNetwork(Context driver, UiDevice device, String pkg,
       boolean requireFreshDownload) throws Exception
   {
-    openSetup(driver, device, pkg);
+    openSetup(driver, device, pkg, requireFreshDownload);
     boolean wasReady = ready(driver, device, pkg, 1);
     if (requireFreshDownload) assertFalse("Existing resources would bypass public download", wasReady);
     if (!wasReady) download(driver, device, pkg, false, requireFreshDownload);
@@ -105,14 +108,25 @@ public final class WanxiangSetupTest
     device.pressBack();
   }
 
-  static void assertReadyFromLauncher(Context context, UiDevice device, String pkg, boolean cold)
+  static void assertLauncherSetupVisibility(boolean hidden, long timeout)
   {
-    // A new process verifies the installed grammar and other assets before
-    // rendering Ready. A warm return still gets the original short wait.
-    checkReadyWithoutDownload(tapLauncherEntry(context, device, pkg), device, pkg,
-        cold ? 180000 : 15000);
-    phase("entry-ready-again");
-    device.pressBack();
+    Instrumentation test = InstrumentationRegistry.getInstrumentation();
+    LauncherActivity launcher = foreground(LauncherActivity.class);
+    long deadline = SystemClock.uptimeMillis() + timeout;
+    boolean[] matches = {false};
+    do
+    {
+      test.runOnMainSync(() -> {
+        View button = launcher.findViewById(R.id.launcher_wanxiang_setup);
+        matches[0] = button != null && (hidden
+            ? button.getVisibility() == View.GONE && !button.isEnabled()
+            : button.getVisibility() == View.VISIBLE && button.isEnabled());
+      });
+      if (matches[0]) return;
+      SystemClock.sleep(50);
+    }
+    while (SystemClock.uptimeMillis() < deadline);
+    fail("Launcher Wanxiang shortcut did not " + (hidden ? "disappear" : "stay available"));
   }
 
   private static void checkReadyWithoutDownload(Context context, UiDevice device, String pkg, long timeout)
@@ -171,7 +185,10 @@ public final class WanxiangSetupTest
       assertTrue("The launcher Wanxiang button is disabled", button.isEnabled());
       assertTrue("The launcher Wanxiang button has no click action", button.isClickable());
       assertEquals("Wanxiang launcher label does not match the active locale",
-          launcher.getText(R.string.wanxiang_setup_title).toString(), button.getText().toString());
+          launcher.getText(R.string.launcher_wanxiang_enable).toString(), button.getText().toString());
+      ViewParent parent = button.getParent();
+      while (parent != null && !(parent instanceof ScrollView)) parent = parent.getParent();
+      assertNotNull("The setup shortcut must scroll with the other launcher controls", parent);
       Rect visible = new Rect();
       assertTrue("The launcher Wanxiang button is clipped or offscreen", button.isShown()
           && button.getGlobalVisibleRect(visible) && visible.width() == button.getWidth()
@@ -190,14 +207,32 @@ public final class WanxiangSetupTest
     return setup;
   }
 
-  private static void openSetup(Context context, UiDevice device, String pkg)
+  private static void openSetup(Context context, UiDevice device, String pkg, boolean fromLauncher)
   {
-    context.startActivity(new Intent().setComponent(new ComponentName(pkg, "juloo.keyboard2.LauncherActivity"))
+    String activity = fromLauncher ? "LauncherActivity" : "SettingsActivity";
+    context.startActivity(new Intent().setComponent(new ComponentName(pkg, "juloo.keyboard2." + activity))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-    UiObject2 launcher = device.wait(Until.findObject(By.res(pkg, "launcher_wanxiang_setup")), 15000);
-    assertNotNull("Normal Chinese setup button was absent", launcher);
-    assertTrue("Normal Chinese setup button was disabled", launcher.isEnabled());
-    launcher.click();
+    UiObject2 entry;
+    if (fromLauncher)
+      entry = device.wait(Until.findObject(By.res(pkg, "launcher_wanxiang_setup").enabled(true)), 15000);
+    else
+    {
+      // The signed APK and the test driver can use different app locales.
+      String title = context.getString(R.string.wanxiang_setup_title);
+      android.content.res.Configuration zh = new android.content.res.Configuration(
+          context.getResources().getConfiguration());
+      zh.setLocale(java.util.Locale.SIMPLIFIED_CHINESE);
+      android.content.res.Configuration en = new android.content.res.Configuration(zh);
+      en.setLocale(java.util.Locale.ENGLISH);
+      String localized = java.util.stream.Stream.of(title,
+          context.createConfigurationContext(zh).getString(R.string.wanxiang_setup_title),
+          context.createConfigurationContext(en).getString(R.string.wanxiang_setup_title))
+          .map(java.util.regex.Pattern::quote).collect(java.util.stream.Collectors.joining("|"));
+      entry = device.wait(Until.findObject(By.pkg(pkg).enabled(true)
+          .text(java.util.regex.Pattern.compile(localized))), 15000);
+    }
+    assertNotNull("Normal Chinese setup button was absent", entry);
+    entry.click();
     String ready = context.getString(R.string.wanxiang_setup_ready);
     String files = context.getString(R.string.wanxiang_setup_files);
     assertTrue("Setup should finish checking the local resources", device.wait(Until.hasObject(
