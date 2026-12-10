@@ -64,7 +64,7 @@ public final class WanxiangSetup
         catch (IOException | RuntimeException failure) { android.util.Log.w("MIANCAK-Rime", "Resource staging cleanup deferred"); }
         boolean ready = install.installed();
         boolean earlierPack = !ready && install.hasEarlierBundle();
-        UI.post(() -> publish(new Status(ready ? Phase.READY : Phase.NEEDED, install.version, install.transferBytes, 0, earlierPack)));
+        UI.post(() -> publish(new Status(ready ? Phase.READY : Phase.NEEDED, install.version, install.downloadBytes, 0, earlierPack)));
       }
       catch (IOException invalid) { UI.post(() -> update(Phase.FAILED, 0)); }
     });
@@ -93,16 +93,22 @@ public final class WanxiangSetup
         WanxiangInstall.Source source = base == null
             ? artifact -> WanxiangDownload.open(artifact, deadline)
             : artifact -> localFile(app, artifact == install.base ? base : model, deadline);
+        long transferBytes = base == null ? install.downloadBytes : install.transferBytes;
         int[] previousPercent = {-1};
-        WanxiangInstall.Staged staged = install.prepare(source, name -> app.getAssets().open("rime/" + name), bytes -> {
-          int percent = (int)(100 * bytes / install.transferBytes);
+        java.util.function.LongConsumer progress = bytes -> {
+          int percent = (int)(100 * bytes / transferBytes);
           if (percent != previousPercent[0])
           {
             previousPercent[0] = percent;
             UI.post(() -> { if (status.phase == Phase.COPYING)
-              publish(new Status(Phase.COPYING, install.version, install.transferBytes, bytes, status.earlierPack)); });
+              publish(new Status(Phase.COPYING, install.version, transferBytes, bytes, status.earlierPack)); });
           }
-        }, () -> UI.post(() -> { if (status.phase == Phase.COPYING) update(Phase.UNPACKING, status.bytes); }));
+        };
+        Runnable unpacking = () -> UI.post(() -> { if (status.phase == Phase.COPYING) update(Phase.UNPACKING, status.bytes); });
+        WanxiangInstall.Assets assets = name -> app.getAssets().open("rime/" + name);
+        WanxiangInstall.Staged staged = base == null
+            ? install.prepareDownload(source, assets, progress, unpacking, deadline)
+            : install.prepare(source, assets, progress, unpacking);
         UI.post(() -> finishTransfer(staged));
       }
       catch (IOException invalid)
