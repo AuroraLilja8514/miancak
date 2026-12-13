@@ -29,6 +29,40 @@ class Code8Gates(unittest.TestCase):
                         with self.assertRaisesRegex(smoke.ops.ReleaseError, "RELEASE_INPUT_YAML_IMPORT"):
                             smoke.phase("yaml-import", code8=True, custom_yaml=True)
 
+    def test_signed_setup_stream_reassembles_chunks_and_reports_allowlisted_stages_only(self):
+        def fake_capture(command, timeout, limit, *, on_chunk):
+            self.assertEqual(command[:3], ["adb", "shell", "-T"])
+            self.assertGreater(timeout, 1260)
+            for chunk in (b"untrusted detail\nINSTRUMENTATION_STATUS: miancak_stage=signed",
+                          b"-setup-tapped\r\nINSTRUMENTATION_STATUS: miancak_stage=signed-setup-tapped\n",
+                          b"INSTRUMENTATION_STATUS: miancak_stage=signed-setup-transfer-70\n",
+                          b"INSTRUMENTATION_STATUS: miancak_stage=signed-setup-transfer-93\n",
+                          b"INSTRUMENTATION_STATUS: miancak_stage=signed-setup-transfer-999\n"):
+                on_chunk(chunk)
+            return "bounded", {"status": "captured", "returncode": 0}
+        with patch.object(smoke, "diagnostic_capture", side_effect=fake_capture), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(smoke.capture_signed_setup(["am", "instrument"])[2], {"tapped", "transfer-70", "transfer-93"})
+            self.assertEqual(output.getvalue().splitlines(), [
+                "RELEASE_SIGNED_WANXIANG tapped", "RELEASE_SIGNED_WANXIANG transfer-70", "RELEASE_SIGNED_WANXIANG transfer-93"])
+
+    def test_signed_setup_cannot_pass_on_junit_ok_after_terminal_or_without_ready(self):
+        complete = {"network", "tapped", "ready", "offline"}
+        stdout = "INSTRUMENTATION_STATUS: miancakSignedPhase=public-setup\nOK (1 test)"
+        state = {"status": "captured", "returncode": 0, "truncated": False}
+        for stages, error in [(complete, None), (complete - {"ready"}, "RELEASE_INPUT_PUBLIC_SETUP"),
+                              (complete | {"terminal-integrity"}, "RELEASE_SIGNED_WANXIANG_TERMINAL_INTEGRITY")]:
+            with self.subTest(stages=stages), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(smoke, "RESULTS", Path(directory)), patch.object(smoke, "shell", return_value=""), \
+                    patch.object(smoke, "collect_phase_details"), \
+                    patch.object(smoke, "capture_signed_setup", return_value=(stdout, state, stages)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                if error:
+                    with self.assertRaisesRegex(smoke.ops.ReleaseError, error):
+                        smoke.phase("public-setup", code8=True, setup_resources=True, fresh_download=True)
+                else:
+                    smoke.phase("public-setup", code8=True, setup_resources=True, fresh_download=True)
+
     def test_stage_records_failure_without_persisting_untrusted_error_text(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(smoke, "RESULTS", Path(directory)), \
                 contextlib.redirect_stdout(io.StringIO()) as output:

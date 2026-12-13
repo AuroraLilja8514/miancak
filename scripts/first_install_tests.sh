@@ -43,12 +43,18 @@ fi
 adb shell svc wifi disable
 adb shell svc data disable
 setup_mode="${MIANCAK_WANXIANG_SETUP_MODE:-files}"
-case "$setup_mode" in files|https) ;; *) echo 'Unexpected Wanxiang setup mode' >&2; exit 1 ;; esac
-stage_wanxiang_test_assets artifacts/app-debug.apk "$setup_mode"
+case "$setup_mode" in
+  files|https) stage_wanxiang_test_assets artifacts/app-debug.apk "$setup_mode" ;;
+  https-one-click) ;; # Fresh launcher; no local fixture or mirror.
+  *) echo 'Unexpected Wanxiang setup mode' >&2; exit 1 ;;
+esac
 run_phase() {
   local phase="$1"
   shift
-  timeout --foreground "${MIANCAK_INSTRUMENT_TIMEOUT_SECONDS:-900}s" adb shell am instrument -w -e class juloo.keyboard2.FirstInstallTest \
+  local default_timeout=900
+  # The APK allows 15 minutes of transfer; leave time for native activation and editor checks.
+  if [[ "$phase" == clean-install && "$setup_mode" == https* ]]; then default_timeout=1500; fi
+  timeout --foreground "${MIANCAK_INSTRUMENT_TIMEOUT_SECONDS:-$default_timeout}s" adb shell am instrument -w -e class juloo.keyboard2.FirstInstallTest \
     -e entryOrder "$MIANCAK_ENTRY_ORDER" -e evidencePhase "$phase" "$@" \
     org.miancak.keyboard.debug.test/androidx.test.runner.AndroidJUnitRunner | tee "test-results/$phase.log"
   if grep -Eq 'FAILURES|INSTRUMENTATION_FAILED|Process crashed|shortMsg=' "test-results/$phase.log"; then exit 1; fi

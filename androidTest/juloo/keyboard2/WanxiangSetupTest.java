@@ -81,7 +81,7 @@ public final class WanxiangSetupTest
     openSetup(driver, device, pkg);
     boolean wasReady = ready(driver, device, pkg, 1);
     if (requireFreshDownload) assertFalse("Existing resources would bypass public download", wasReady);
-    if (!wasReady) download(driver, device, pkg);
+    if (!wasReady) download(driver, device, pkg, false, requireFreshDownload);
     device.pressBack();
   }
 
@@ -92,7 +92,7 @@ public final class WanxiangSetupTest
         .text(title).enabled(true)), 15000);
     assertNotNull("Wanxiang entry must be visible in Settings without scrolling", entry);
     entry.click();
-    checkReadyWithoutDownload(foreground(WanxiangSetupActivity.class), device, pkg);
+    checkReadyWithoutDownload(foreground(WanxiangSetupActivity.class), device, pkg, 15000);
     phase("entry-settings");
     device.pressBack();
   }
@@ -105,17 +105,20 @@ public final class WanxiangSetupTest
     device.pressBack();
   }
 
-  static void assertReadyFromLauncher(Context context, UiDevice device, String pkg)
+  static void assertReadyFromLauncher(Context context, UiDevice device, String pkg, boolean cold)
   {
-    checkReadyWithoutDownload(tapLauncherEntry(context, device, pkg), device, pkg);
+    // A new process verifies the installed grammar and other assets before
+    // rendering Ready. A warm return still gets the original short wait.
+    checkReadyWithoutDownload(tapLauncherEntry(context, device, pkg), device, pkg,
+        cold ? 180000 : 15000);
     phase("entry-ready-again");
     device.pressBack();
   }
 
-  private static void checkReadyWithoutDownload(Context context, UiDevice device, String pkg)
+  private static void checkReadyWithoutDownload(Context context, UiDevice device, String pkg, long timeout)
   {
     assertNull("Reopening setup must stay offline", context.getSystemService(ConnectivityManager.class).getActiveNetwork());
-    assertTrue("Reopened setup did not show the installed pack ready offline", ready(context, device, pkg, 15000));
+    assertTrue("Reopened setup did not show the installed pack ready offline", ready(context, device, pkg, timeout));
     assertFalse("Reopened setup offered a duplicate Download", device.hasObject(By.res(pkg, "wanxiang_setup_download")));
     assertFalse("Reopened setup started another transfer", device.hasObject(By.res(pkg, "wanxiang_setup_progress")));
   }
@@ -212,6 +215,9 @@ public final class WanxiangSetupTest
   { download(context, device, pkg, false); }
 
   private static void download(Context context, UiDevice device, String pkg, boolean diagnostic) throws Exception
+  { download(context, device, pkg, diagnostic, false); }
+
+  private static void download(Context context, UiDevice device, String pkg, boolean diagnostic, boolean signed) throws Exception
   {
     ConnectivityManager network = context.getSystemService(ConnectivityManager.class);
     assertNotNull(network);
@@ -223,10 +229,12 @@ public final class WanxiangSetupTest
       device.executeShellCommand("svc data enable");
       assertTrue("No default network for pinned HTTPS setup", waitNetwork(network, true, 30000));
       if (diagnostic) phase("entry-network");
+      if (signed) phase("signed-setup-network");
       UiObject2 button = device.wait(Until.findObject(By.res(pkg, "wanxiang_setup_download").enabled(true)), 15000);
       assertNotNull("Normal setup did not offer Download", button); button.click();
       if (diagnostic) phase("entry-download");
-      assertTrue("The exact HTTPS pack did not become ready", ready(context, device, pkg, 360000));
+      if (signed) phase("signed-setup-tapped");
+      observeNetworkSetup(context, device, pkg, signed ? "signed-setup-" : "debug-setup-");
       if (diagnostic) phase("entry-ready");
     }
     catch (Exception | Error failure) { primary = failure; throw failure; }
@@ -239,6 +247,52 @@ public final class WanxiangSetupTest
       });
     }
     if (diagnostic) phase("entry-offline");
+    if (signed) phase("signed-setup-offline");
+  }
+
+  private static void observeNetworkSetup(Context context, UiDevice device, String pkg, String phasePrefix)
+  {
+    // Do not expose localized status text or any transfer URLs in evidence.
+    java.util.Map<String, String> stages = new java.util.HashMap<>();
+    int[] resources = { R.string.wanxiang_setup_unpacking, R.string.wanxiang_setup_staged,
+        R.string.wanxiang_setup_validating, R.string.wanxiang_setup_stopping,
+        R.string.wanxiang_setup_ready, R.string.wanxiang_setup_unavailable,
+        R.string.wanxiang_setup_integrity, R.string.wanxiang_setup_space,
+        R.string.wanxiang_setup_cancelled, R.string.wanxiang_setup_failed };
+    String[] labels = { "unpacking", "staged", "validating", "stopping",
+        "ready", "terminal-unavailable", "terminal-integrity", "terminal-space",
+        "terminal-cancelled", "terminal-failed" };
+    for (int i = 0; i < labels.length; i++) stages.put(context.getString(resources[i]), labels[i]);
+    java.util.Map<String, Integer> percentages = new java.util.HashMap<>();
+    for (int i = 0; i <= 100; i++) percentages.put(context.getString(R.string.wanxiang_setup_copying, i), i);
+    java.util.Set<String> emitted = new java.util.HashSet<>();
+    SignedSetupDeadline deadline = new SignedSetupDeadline(SystemClock.uptimeMillis());
+    for (;;)
+    {
+      String stage = null;
+      int percent = -1;
+      try
+      {
+        UiObject2 status = device.findObject(By.res(pkg, "wanxiang_setup_status"));
+        String current = status == null ? null : status.getText();
+        if (current != null)
+        {
+          String first = current.split("\n", 2)[0];
+          Integer value = percentages.get(first);
+          if (value != null) { stage = "transfer"; percent = value; }
+          else stage = stages.get(first);
+        }
+      }
+      catch (androidx.test.uiautomator.StaleObjectException changed) { /* Read the current view on the next poll. */ }
+      if (stage != null)
+      {
+        String marker = "transfer".equals(stage)
+            ? "transfer-" + (percent == 93 ? percent : percent / 10 * 10) : stage;
+        if (emitted.add(marker)) phase(phasePrefix + marker);
+      }
+      if (deadline.advance(SystemClock.uptimeMillis(), stage) == 100) return;
+      SystemClock.sleep(400);
+    }
   }
 
   private static boolean waitNetwork(ConnectivityManager network, boolean online, long duration)

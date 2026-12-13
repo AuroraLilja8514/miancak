@@ -58,7 +58,7 @@ def diagnostic_remote_output(text, record):
             record.update(status="unavailable", reason="remote-error-response")
     return text, record
 
-def diagnostic_capture(command, timeout, limit=DIAGNOSTIC_READ_LIMIT):
+def diagnostic_capture(command, timeout, limit=DIAGNOSTIC_READ_LIMIT, *, on_chunk=None):
     """Bound the host adb reader too; never signal or restart an app/guest."""
     end = time.monotonic() + timeout
     output = bytearray()
@@ -79,6 +79,8 @@ def diagnostic_capture(command, timeout, limit=DIAGNOSTIC_READ_LIMIT):
                     result.update(status="captured" if code == 0 else "command-error", returncode=code)
                     break
                 output.extend(chunk)
+                if on_chunk is not None:
+                    on_chunk(chunk)
                 if len(output) > limit:
                     result.update(status="output-limit", truncated=True)
                     break
@@ -451,6 +453,31 @@ def collect_phase_details(name, test_clock, unexpected):
         except (OSError, subprocess.TimeoutExpired):
             continue
 
+SIGNED_SETUP_TIMEOUT = 1440  # Includes the 1260 s UI ceiling, startup and cleanup.
+SIGNED_SETUP_STAGES = re.compile(rb"INSTRUMENTATION_STATUS: miancak_stage=signed-setup-"
+    rb"(network|tapped|transfer-(?:[0-9]0|93|100)|unpacking|staged|validating|stopping|ready|offline|"
+    rb"terminal-(?:unavailable|integrity|space|cancelled|failed))\r?")
+
+
+def capture_signed_setup(command):
+    """Keep a bounded local transcript; stream only known statuses to the turn."""
+    pending, emitted = b"", set()
+    def progress(chunk):
+        nonlocal pending
+        data = (pending + chunk).split(b"\n")
+        pending = data.pop()
+        for line in data:
+            match = SIGNED_SETUP_STAGES.fullmatch(line)
+            if match:
+                stage = match[1].decode("ascii")
+                if stage not in emitted:
+                    emitted.add(stage)
+                    print("RELEASE_SIGNED_WANXIANG " + stage, flush=True)
+    text, state = diagnostic_capture(["adb", "shell", "-T", shlex.join(command)], SIGNED_SETUP_TIMEOUT,
+                                     512 * 1024, on_chunk=progress)
+    return text, state, emitted
+
+
 def phase(name, *, setup_resources=False, fresh_download=False, custom_yaml=False, code8=False):
     ops.require(name in RELEASE_PHASES, "RELEASE_TEST_PHASE")
     shell("ime", "enable", PACKAGE + "/juloo.keyboard2.Keyboard2")
@@ -471,11 +498,18 @@ def phase(name, *, setup_resources=False, fresh_download=False, custom_yaml=Fals
         pass
     text = ""
     failed_instrumentation = True
+    setup_stream = None
     try:
-        text = shell("am", "instrument", "-w", "-e", "class", "juloo.keyboard2.ReleaseApkTest",
-                     "-e", "releasePhase", name, *setup,
-                     PACKAGE + ".debug.test/androidx.test.runner.AndroidJUnitRunner", timeout=600)
-        failed_instrumentation = bool(re.search(r"INSTRUMENTATION_FAILED|Process crashed|shortMsg=", text))
+        command = ["am", "instrument", "-w", "-e", "class", "juloo.keyboard2.ReleaseApkTest",
+                   "-e", "releasePhase", name, *setup,
+                   PACKAGE + ".debug.test/androidx.test.runner.AndroidJUnitRunner"]
+        if fresh_download:
+            text, state, observed = capture_signed_setup(command)
+            setup_stream = (state, observed)
+        else:
+            text = shell(*command, timeout=600)
+        failed_instrumentation = (setup_stream is not None and setup_stream[0]["status"] != "captured"
+                                  or bool(re.search(r"FAILURES|INSTRUMENTATION_FAILED|Process crashed|shortMsg=", text)))
     finally:
         try:
             collect_phase_details(name, test_clock, failed_instrumentation)
@@ -484,6 +518,13 @@ def phase(name, *, setup_resources=False, fresh_download=False, custom_yaml=Fals
     (RESULTS / (name + ".log")).write_text(text)
     passed = "OK (1 test)" in text and not re.search(
         r"FAILURES|INSTRUMENTATION_FAILED|Process crashed|shortMsg=", text)
+    if setup_stream is not None:
+        state, observed = setup_stream
+        failure = next((x for x in sorted(observed) if x.startswith("terminal-")), None)
+        ops.require(failure is None, "RELEASE_SIGNED_WANXIANG_" + (failure or "").upper().replace("-", "_"))
+        ops.require(state["status"] == "captured" and state.get("returncode") == 0
+                    and not state.get("truncated"), "RELEASE_SIGNED_WANXIANG_TRANSPORT")
+        passed = passed and {"network", "tapped", "ready", "offline"} <= observed
     if code8:
         passed = passed and re.findall(r"(?m)^INSTRUMENTATION_STATUS: miancakSignedPhase=([^\r\n]+)", text) == [name]
     if not passed:

@@ -18,7 +18,7 @@
 在全新的、专供此测试使用的 API 35 模拟器中，使用本次签名流程提供的源码和调试 APK，运行包含新版验收代码的插桩 APK。确认 `prepared/previous.apk` 为正式版 v0.3.2，并将验签、解密后的 0.3.4 APK 及其来源记录置于 `signed/`。不要在日常使用的手机或已有键盘数据的虚拟设备运行此驱动。
 
 ```sh
-MIANCAK_TEST_DISPOSABLE_GUEST=true python3 tools/release/device_smoke.py --api 35 --code8-gates
+MIANCAK_TEST_DISPOSABLE_GUEST=true python3 tools/release/device_smoke.py --api 35 --code8-gates --timeout-seconds 3600
 ```
 
 在同一台虚拟设备中分别记录旧版输入、原位升级、公开下载、离线输入、隐私输入对照、Shift 和展开候选点选、自定义 YAML 导入、重启及重启后输入。各阶段的脱敏状态会即时输出，并写入 `test-results/release/code8-phases.jsonl`；一般故障不需要重跑完整流程才知道所在阶段。驱动不会覆盖之前的阶段记录。普通输入必须改变学习数据库中的实际数据，显式禁止个性化学习的输入则不能改变该数据库。自定义 YAML 必须让真实编辑框中的「中国」变为「中國」，重启后仍然生效。此报告不代替完整输入界面回归（例如横屏检查）或独立发布复核。

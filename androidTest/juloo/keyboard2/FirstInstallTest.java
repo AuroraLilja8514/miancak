@@ -72,7 +72,6 @@ public final class FirstInstallTest
     boolean oneClick = setupMode.equals("https-one-click");
     boolean https = setupMode.equals("https");
     if (oneClick) WanxiangSetupTest.phase("entry-instrumentation");
-    firstCandidate = !revisit;
     String order = InstrumentationRegistry.getArguments().getString("entryOrder", "settings-first");
     Throwable primary = null;
     try
@@ -251,7 +250,7 @@ public final class FirstInstallTest
     assertTrue("The download fixture requires split resources", WanxiangSetupTest.splitResources(context));
     if (revisit)
     {
-      WanxiangSetupTest.assertReadyFromLauncher(context, device, pkg);
+      WanxiangSetupTest.assertReadyFromLauncher(context, device, pkg, true);
       return;
     }
 
@@ -280,7 +279,7 @@ public final class FirstInstallTest
     awaitEditor("你好。");
     WanxiangSetupTest.phase("entry-receiver");
     pressBack();
-    WanxiangSetupTest.assertReadyFromLauncher(context, device, pkg);
+    WanxiangSetupTest.assertReadyFromLauncher(context, device, pkg, false);
   }
 
   private void launch()
@@ -694,9 +693,10 @@ public final class FirstInstallTest
   private String candidate()
   {
     mark(CANDIDATE_ENTER);
-    // Keep typing immediately after showing the keyboard. Only the first
-    // offline deployment receives the same 180s cold-start budget as R6;
-    // never retype the text or wait for readiness before these real taps.
+    // The first query in each instrumentation invocation can start a cold
+    // engine, even with a pack on disk after force-stop or reboot. Use the
+    // same 180s budget as the signed receiver; keep later queries short.
+    // Never retype the text or wait for readiness before the real taps.
     long started = SystemClock.uptimeMillis();
     long end = started + (firstCandidate ? 180000 : 20000);
     firstCandidate = false;

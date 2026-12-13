@@ -7,12 +7,16 @@ import java.io.InterruptedIOException;
 import java.net.URL;
 import javax.net.ssl.HttpsURLConnection;
 
-/** Anonymous downloads from the APK's fixed asset IDs and GitHub's release CDN. */
+/** Anonymous downloads from the APK's reviewed upstream paths and GitHub's release CDN. */
 final class WanxiangDownload
 {
   static InputStream open(WanxiangInstall.Artifact artifact, long deadline) throws IOException
   {
-    URL url = new URL(artifact.url);
+    return open(new URL(artifact.url), artifact.bytes, deadline);
+  }
+
+  static InputStream open(URL url, long expectedBytes, long deadline) throws IOException
+  {
     for (int redirects = 0; redirects <= 3; redirects++)
     {
       checkDeadline(deadline);
@@ -35,7 +39,8 @@ final class WanxiangDownload
           if (type != null && type.toLowerCase(java.util.Locale.ROOT).contains("json"))
             throw new IOException("Release asset endpoint returned metadata instead of bytes");
           long size = connection.getContentLengthLong();
-          if (size != -1 && size != artifact.bytes) throw new IOException("Unexpected resource transfer length");
+          if (size != -1 && size != expectedBytes)
+            throw new WanxiangInstall.IntegrityFailure("Unexpected resource transfer length");
           InputStream stream = new BoundedStream(connection.getInputStream(), deadline, connection);
           returningStream = true;
           return stream;

@@ -73,8 +73,14 @@ final class WanxiangInstall
       super(spec);
       url = spec.getString("url");
       String prefix = "https://api.github.com/repos/amzxyz/" + repository + "/releases/assets/";
-      if (bytes == 0 || !url.startsWith(prefix) || !url.substring(prefix.length()).matches("[1-9][0-9]{0,19}"))
-        throw new JSONException("Invalid locked asset ID");
+      boolean numeric = url.startsWith(prefix) && url.substring(prefix.length()).matches("[1-9][0-9]{0,19}");
+      boolean named = repository.equals("rime-wanxiang")
+          ? url.equals("https://github.com/amzxyz/rime-wanxiang/releases/download/v18.1.13/rime-wanxiang-base.zip")
+          : repository.equals("rime-wanxiang-data") &&
+            url.equals("https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram");
+      boolean datedArchive = repository.equals("model-archive") &&
+          url.equals("https://github.com/skyrocketingHong/FuyaoRime/releases/download/v20261205/fuyaorime-20261205.zip");
+      if (bytes == 0 || !(repository.equals("model-archive") ? datedArchive : numeric || named)) throw new JSONException("Invalid locked asset source");
     }
   }
 
@@ -87,13 +93,14 @@ final class WanxiangInstall
   }
 
   final Artifact base, model;
+  private final Artifact modelArchive;
   final String version;
-  final long transferBytes, requiredBytes;
+  final long transferBytes, requiredBytes, downloadBytes, downloadRequiredBytes;
   private final String modelName;
   private final Map<String, Entry> archiveFiles = new LinkedHashMap<>(), overlays = new LinkedHashMap<>();
   private final byte[] manifest;
   private final File target, pending;
-  private final Path lockPath, modelPart;
+  private final Path lockPath, modelPart, modelArchivePart;
 
   WanxiangInstall(RimeData.Paths paths, byte[] plan, byte[] manifest) throws IOException
   {
@@ -113,6 +120,15 @@ final class WanxiangInstall
       modelName = spec.getJSONObject("model").getString("filename");
       if (!modelName.matches("[a-z0-9_-]+\\.gram")) throw new JSONException("Invalid grammar filename");
       modelPart = pending.toPath().resolve("model-" + model.sha256 + ".part");
+      if (spec.has("model_archive"))
+      {
+        JSONObject archive = spec.getJSONObject("model_archive");
+        modelArchive = new Artifact(archive, "model-archive");
+        if (!archive.getString("member").equals(modelName) || !modelName.equals("wanxiang-lts-zh-hans.gram"))
+          throw new JSONException("Invalid dated grammar archive member");
+        modelArchivePart = pending.toPath().resolve("grammar-archive-" + modelArchive.sha256 + ".part");
+      }
+      else { modelArchive = null; modelArchivePart = null; }
       JSONObject files = parse(manifest);
       Set<String> accounted = new HashSet<>();
       long bytes = locked(files, accounted, modelName, model);
@@ -136,9 +152,12 @@ final class WanxiangInstall
       }
       if (accounted.size() != files.length()) throw new JSONException("Incomplete Rime manifest");
       transferBytes = base.bytes + model.bytes;
-      // The model streams straight into staging. Only the small Base archive
-      // coexists with its extracted files. Reserve additional compilation space.
+      // Reserve space for the installed resources and native compilation.
       requiredBytes = bytes + base.bytes + BUILD_RESERVE;
+      downloadBytes = modelArchive == null ? transferBytes : base.bytes + modelArchive.bytes;
+      // Delete the verified wrapper before starting Base. The two peaks do not overlap.
+      downloadRequiredBytes = modelArchive == null ? requiredBytes :
+          Math.max(requiredBytes, modelArchive.bytes + model.bytes + BUILD_RESERVE);
     }
     catch (JSONException invalid) { throw new IOException("Invalid APK resource plan", invalid); }
   }
@@ -173,10 +192,17 @@ final class WanxiangInstall
     if (!Files.isDirectory(stage, LinkOption.NOFOLLOW_LINKS) || !Files.isRegularFile(lockPath, LinkOption.NOFOLLOW_LINKS)) return;
     try (StageLease lease = tryOwnStage(false))
     {
-      if (lease == null || !onlyChild(stage, modelPart)) return;
-      BasicFileAttributes attrs = Files.readAttributes(modelPart, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-      if (attrs.isRegularFile() && attrs.size() < model.bytes) Files.delete(modelPart);
+      if (lease == null) return;
+      if (onlyChild(stage, modelPart)) reclaimPartial(modelPart, model.bytes);
+      else if (modelArchivePart != null && onlyChild(stage, modelArchivePart))
+        reclaimPartial(modelArchivePart, modelArchive.bytes);
     }
+  }
+
+  private static void reclaimPartial(Path path, long expectedBytes) throws IOException
+  {
+    BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    if (attrs.isRegularFile() && attrs.size() < expectedBytes) Files.delete(path);
   }
 
   private static boolean onlyChild(Path directory, Path child) throws IOException
@@ -222,6 +248,13 @@ final class WanxiangInstall
   }
 
   Staged prepare(Source source, Assets assets, LongConsumer transferred, Runnable extracting) throws IOException
+  { return prepare(source, assets, transferred, extracting, false, 0); }
+
+  Staged prepareDownload(Source source, Assets assets, LongConsumer transferred, Runnable extracting, long deadline) throws IOException
+  { return prepare(source, assets, transferred, extracting, true, deadline); }
+
+  private Staged prepare(Source source, Assets assets, LongConsumer transferred, Runnable extracting,
+      boolean online, long deadline) throws IOException
   {
     File root = target.getParentFile();
     Files.createDirectories(root.toPath());
@@ -232,17 +265,25 @@ final class WanxiangInstall
     {
       if (installed()) return null;
       erase(pending.toPath());
-      if (root.getUsableSpace() < requiredBytes) throw new InsufficientSpace();
+      if (root.getUsableSpace() < (online ? downloadRequiredBytes : requiredBytes)) throw new InsufficientSpace();
       Files.createDirectory(pending.toPath());
       created = true;
       File shared = new File(pending, "shared");
       // Check the larger (and less often available) model first, without
       // spending bandwidth on the Base archive if its pinned endpoint is gone.
-      copy(source.open(model), modelPart.toFile(), model, transferred);
+      Artifact transport = online && modelArchive != null ? modelArchive : model;
+      if (transport == model)
+        copy(source.open(model), modelPart.toFile(), model, transferred);
+      else
+      {
+        copy(source.open(transport), modelArchivePart.toFile(), transport, transferred);
+        unpackModel(modelArchivePart.toFile(), deadline);
+        Files.delete(modelArchivePart);
+      }
       Files.createDirectory(shared.toPath());
       Files.move(modelPart, RimeData.managedFile(shared, modelName).toPath(), StandardCopyOption.ATOMIC_MOVE);
       File archive = new File(pending, "base.zip");
-      copy(source.open(base), archive, base, bytes -> transferred.accept(model.bytes + bytes));
+      copy(source.open(base), archive, base, bytes -> transferred.accept(transport.bytes + bytes));
       extracting.run();
       extract(archive, shared);
       Files.delete(archive.toPath());
@@ -258,6 +299,29 @@ final class WanxiangInstall
     {
       if (!complete)
         try (StageLease owned = lease) { if (created) erase(pending.toPath()); }
+    }
+  }
+
+  private void unpackModel(File archive, long deadline) throws IOException
+  {
+    try (ZipFile zip = new ZipFile(archive))
+    {
+      if (zip.size() > 512) throw new IntegrityFailure("Too many grammar archive entries");
+      ZipEntry selected = null;
+      java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
+      while (entries.hasMoreElements())
+      {
+        WanxiangDownload.checkDeadline(deadline);
+        ZipEntry entry = entries.nextElement();
+        if (entry.getName().equals(modelName))
+        {
+          if (selected != null || entry.isDirectory() || entry.getSize() != model.bytes)
+            throw new IntegrityFailure("Invalid grammar archive member");
+          selected = entry;
+        }
+      }
+      if (selected == null) throw new IntegrityFailure("Missing grammar archive member");
+      copy(WanxiangDownload.bound(zip.getInputStream(selected), deadline), modelPart.toFile(), model, bytes -> {});
     }
   }
 
