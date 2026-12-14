@@ -6,13 +6,25 @@ import android.content.res.Resources;
 public final class PageLayouts
 {
   private PageLayouts() {}
+  /** Check the resource identity before making any layout copies. */
+  static boolean isStockQwerty(Resources resources, KeyboardData raw)
+  {
+    return raw != null && raw == KeyboardData.load(resources, R.xml.miancak_qwerty);
+  }
+
   /** Resolved links are part of the layout definition, before user overrides. */
   public static KeyboardData links(KeyboardData data, String page, juloo.keyboard2.input.PageConfig config)
+  {
+    return links(data, page, config, false);
+  }
+
+  static KeyboardData links(KeyboardData data, String page, juloo.keyboard2.input.PageConfig config,
+      boolean stockQwerty)
   {
     if (!juloo.keyboard2.input.PageConfig.base(page).equals("zh")) return data;
     KeyValue entry = config.enabled.contains(config.phoneticEntry)
       ? KeyValue.getKeyByName("switch_" + config.phoneticEntry) : null;
-    boolean mainChinese = page.equals("zh");
+    boolean mainChinese = stockQwerty && page.equals("zh");
     return data.mapKeys(key -> {
       if (KeyValue.getKeyByName("space").equals(key.keys[0])) return key.withKeyValue(1, entry);
       if (KeyValue.getKeyByName("k").equals(key.keys[0]))
@@ -67,7 +79,7 @@ public final class PageLayouts
       default: throw new IllegalArgumentException(page);
     }
     KeyboardData data = LayoutControls.normalize(complete(resources, KeyboardData.load(resources, id)));
-    data = links(data, page, config);
+    data = links(data, page, config, id == R.xml.miancak_qwerty);
     if (page.equals("symbols")) return SymbolLayouts.build(data, new juloo.keyboard2.input.SymbolState());
     return variant ? FnLayout.materialize(data, chinese) : data;
   }
@@ -95,7 +107,8 @@ public final class PageLayouts
     KeyboardData data;
     if (juloo.keyboard2.input.PageConfig.isText(page))
     {
-      data = links(LayoutControls.normalize(complete(resources, main)), page, config);
+      data = links(LayoutControls.normalize(complete(resources, main)), page, config,
+          isStockQwerty(resources, main));
       if (juloo.keyboard2.input.PageConfig.isVariant(page)) data = FnLayout.materialize(data, page.equals("zh_fn"));
     }
     else if (juloo.keyboard2.input.PageConfig.base(page).equals("numeric"))

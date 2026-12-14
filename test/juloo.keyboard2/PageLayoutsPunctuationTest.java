@@ -26,7 +26,7 @@ public class PageLayoutsPunctuationTest
   {
     KeyboardData data = layout(key("c", "。", "<", ".", null, 0), key("v", "，", ">", ",", null, 0),
         key("n", "；", ":", ";", null, 0));
-    KeyboardData chinese = PageLayouts.links(data, "zh", new PageConfig(null, null));
+    KeyboardData chinese = PageLayouts.links(data, "zh", new PageConfig(null, null), true);
     char[] expected = {'《', '》', '：'};
     for (int col = 0; col < expected.length; col++)
     {
@@ -43,15 +43,28 @@ public class PageLayoutsPunctuationTest
     KeyboardData.Key original = key("c", "。", "<", ".", null, 0);
     KeyboardData data = layout(original);
     for (String page : new String[]{"en", "en_fn", "zh_fn", "pinyin", "pinyin_finals", "zhuyin", "symbols"})
-      assertSame(original, PageLayouts.links(data, page, new PageConfig(null, null)).rows.get(0).keys.get(0));
+      assertSame(original, PageLayouts.links(data, page, new PageConfig(null, null), true).rows.get(0).keys.get(0));
   }
 
   @Test public void chineseMainDoesNotReplaceAnOccupiedOrLocalizedCustomCorner()
   {
     KeyboardData.Key occupied = key("c", null, "<", null, "°", 0);
     KeyboardData.Key localized = key("n", null, ":", null, null, KeyboardData.Key.F_LOC << 2);
-    KeyboardData data = PageLayouts.links(layout(occupied, localized), "zh", new PageConfig(null, null));
+    KeyboardData data = PageLayouts.links(layout(occupied, localized), "zh", new PageConfig(null, null), true);
     assertSame(occupied, data.rows.get(0).keys.get(0));
     assertSame(localized, data.rows.get(0).keys.get(1));
+  }
+
+  @Test public void customTextLayoutKeepsExplicitAsciiOnChineseMain()
+  {
+    // Represents c="d", ne="&lt;" with no se in a complete custom XML layout.
+    KeyboardData.Key literal = key("d", null, "<", null, null, 0);
+    KeyboardData.Key onStockLetter = key("c", null, "<", null, null, 0);
+    KeyboardData data = layout(literal, onStockLetter);
+    KeyboardData chinese = PageLayouts.links(data, "zh", new PageConfig(null, null), false);
+    assertSame(literal, chinese.rows.get(0).keys.get(0));
+    assertSame(onStockLetter, chinese.rows.get(0).keys.get(1));
+    assertEquals(KeyValue.makeCharKey('<'), chinese.rows.get(0).keys.get(0).keys[2]);
+    assertNull(chinese.rows.get(0).keys.get(0).keys[4]);
   }
 }

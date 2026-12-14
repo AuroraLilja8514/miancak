@@ -98,9 +98,10 @@ public class Keyboard2 extends InputMethodService
   {
     if (_currentSpecialLayout != null)
       return _currentSpecialLayout;
-    KeyboardData data = PageLayouts.complete(getResources(), current_layout_unmodified());
+    KeyboardData raw = current_layout_unmodified();
+    KeyboardData data = PageLayouts.complete(getResources(), raw);
     data = LayoutControls.normalize(data);
-    data = PageLayouts.links(data, _page.active(), _pages);
+    data = PageLayouts.links(data, _page.active(), _pages, PageLayouts.isStockQwerty(getResources(), raw));
     if (PageConfig.isVariant(_page.active())) data = FnLayout.materialize(data, _page.active().equals("zh_fn"));
     return LayoutModifier.modify_layout(data, PageConfig.isVariant(_page.active()), _keyOverrides, _page.active());
   }
